@@ -25,12 +25,25 @@ function loadConfig(env = process.env) {
     if (missing.length) {
       throw new Error(`GitHub OAuth is partially configured. Missing: ${missing.join(', ')}`);
     }
+    let redirectUrls;
+    try {
+      redirectUrls = env.OAUTH_SUCCESS_REDIRECT_URL.split(',').map((u) => u.trim()).filter(Boolean)
+        .map((u) => new URL(u).href);
+    } catch {
+      throw new Error('OAUTH_SUCCESS_REDIRECT_URL must be one or more absolute URLs, comma-separated.');
+    }
     oauth = {
       clientId: env.GITHUB_CLIENT_ID,
       clientSecret: env.GITHUB_CLIENT_SECRET,
       callbackUrl: env.GITHUB_OAUTH_CALLBACK_URL,
-      successRedirectUrl: env.OAUTH_SUCCESS_REDIRECT_URL,
+      // Where the browser may be sent back to after sign-in. The first one is the default;
+      // the frontend can pick another from this list (e.g. localhost while developing).
+      redirectUrls,
+      // Standard sign-in: profile + contribution counts (private work shows up as totals).
       scopes: env.GITHUB_OAUTH_SCOPES || 'read:user',
+      // Opt-in sign-in that also reads private repository details. GitHub OAuth Apps have no
+      // read-only private-repo scope, so this asks for `repo` (read & write).
+      privateScopes: env.GITHUB_OAUTH_PRIVATE_SCOPES || 'read:user repo',
     };
   }
 

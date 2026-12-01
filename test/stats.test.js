@@ -150,3 +150,26 @@ test('persona: PRs to private team repos are not "open source"', () => {
   assert.ok(!ids.includes('open-sourcerer'));
   assert.ok(ids.includes('team-player'));
 });
+
+test('privateWork: hidden private contributions get a slide and the right explanation', () => {
+  const now = new Date('2026-12-01T00:00:00Z');
+  const raw = rawWrapped();
+  raw.user.contributionsCollection.restrictedContributionsCount = 30; // of 38 total
+  const build = (mode, access) => buildWrapped(raw, { year: 2025, range: yearRange(2025, now), mode, access, now });
+
+  const pub = build('public', null);
+  assert.deepEqual(pub.privateWork, { contributions: 30, share: 0.789, detailsHidden: true, reason: 'public_lookup' });
+  assert.equal(pub.slides[1].id, 'private-work');
+  assert.equal(pub.slides[1].value, 30);
+
+  assert.equal(build('authenticated', { scopes: ['read:user'], privateRepoAccess: false }).privateWork.reason, 'needs_private_access');
+  const org = build('authenticated', { scopes: ['read:user', 'repo'], privateRepoAccess: true });
+  assert.equal(org.privateWork.reason, 'organization_restricted');
+  assert.ok(org.meta.notes.some((n) => n.includes("haven't approved this app")));
+  assert.equal(build('authenticated', { scopes: null, privateRepoAccess: null }).privateWork.reason, 'unknown');
+
+  raw.user.contributionsCollection.restrictedContributionsCount = 0;
+  const none = build('public', null);
+  assert.equal(none.privateWork.reason, null);
+  assert.ok(!none.slides.some((sl) => sl.id === 'private-work'));
+});

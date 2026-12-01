@@ -192,38 +192,97 @@ test('legacy endpoint still serves the Flutter shape', async (t) => {
   }
 });
 
-test('OAuth: disabled without config; with config, state cookie is enforced', async (t) => {
-  const off = await startServer();
-  t.after(off.close);
-  assert.equal((await fetch(`${off.base}/auth/github`, { redirect: 'manual' })).status, 404);
+const OAUTH_ENV = {
+  GITHUB_CLIENT_ID: 'cid',
+  GITHUB_CLIENT_SECRET: 'secret',
+  GITHUB_OAUTH_CALLBACK_URL: 'https://api.example/auth/github/callback',
+  OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example/, http://localhost:5173',
+};
 
+function oauthGitHub() {
   const github = fakeGitHub();
   const inner = github.fetchImpl;
   github.fetchImpl = async (url, init) => (String(url).includes('login/oauth/access_token')
     ? json({ access_token: 'gho_new', scope: 'read:user' })
     : inner(url, init));
-  const s = await startServer({
-    github,
-    env: {
-      GITHUB_CLIENT_ID: 'cid',
-      GITHUB_CLIENT_SECRET: 'secret',
-      GITHUB_OAUTH_CALLBACK_URL: 'https://api.example/auth/github/callback',
-      OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example/signed-in',
-    },
+  return github;
+}
+
+test('OAuth: disabled without config', async (t) => {
+  const off = await startServer();
+  t.after(off.close);
+  assert.equal((await fetch(`${off.base}/auth/github`, { redirect: 'manual' })).status, 404);
+  assert.deepEqual((await (await fetch(`${off.base}/`)).json()).features, { signIn: false });
+});
+
+test('OAuth: standard vs private access, redirect allowlist, state cookie enforced', async (t) => {
+  const s = await startServer({ github: oauthGitHub(), env: OAUTH_ENV });
+  t.after(s.close);
+  assert.deepEqual((await (await fetch(`${s.base}/`)).json()).features, { signIn: true });
+
+  const start = async (query = '') => {
+    const res = await fetch(`${s.base}/auth/github${query}`, { redirect: 'manual' });
+    if (res.status !== 302) return { res };
+    const location = new URL(res.headers.get('location'));
+    return { res, location, cookie: res.headers.get('set-cookie').split(';')[0] };
+  };
+
+  const standard = await start();
+  assert.equal(standard.location.origin + standard.location.pathname, 'https://github.com/login/oauth/authorize');
+  assert.equal(standard.location.searchParams.get('scope'), 'read:user');
+
+  const priv = await start('?private=1');
+  assert.equal(priv.location.searchParams.get('scope'), 'read:user repo');
+
+  const sneaky = await start('?scope=admin:org');
+  assert.equal(sneaky.location.searchParams.get('scope'), 'read:user', 'scopes never come from the request');
+
+  const badRedirect = await start(`?redirect=${encodeURIComponent('https://evil.example/')}`);
+  assert.equal(badRedirect.res.status, 400);
+  assert.equal((await badRedirect.res.json()).error.code, 'invalid_redirect');
+
+  // Second allowed redirect, written without the trailing slash.
+  const local = await start(`?redirect=${encodeURIComponent('http://localhost:5173')}`);
+  const state = local.location.searchParams.get('state');
+  const callback = (cookie) => fetch(`${s.base}/auth/github/callback?code=c&state=${state}`, {
+    redirect: 'manual', headers: cookie ? { cookie } : {},
   });
+
+  const forged = await callback(null);
+  assert.equal(forged.headers.get('location'), 'https://app.example/#error=invalid_state');
+
+  const ok = await callback(local.cookie);
+  assert.equal(ok.headers.get('location'), 'http://localhost:5173/#access_token=gho_new&token_type=bearer&scope=read%3Auser');
+
+  const denied = await fetch(`${s.base}/auth/github/callback?error=access_denied`, { redirect: 'manual', headers: { cookie: local.cookie } });
+  assert.equal(denied.headers.get('location'), 'http://localhost:5173/#error=access_denied');
+});
+
+test('/me reports the access level and explains hidden private work', async (t) => {
+  const github = fakeGitHub();
+  const inner = github.fetchImpl;
+  const scopesFor = { standard: 'read:user', full: 'read:user, repo' };
+  github.fetchImpl = async (url, init) => {
+    const res = await inner(url, init);
+    const token = init.headers.Authorization.replace('Bearer ', '');
+    if (scopesFor[token]) res.headers.set('x-oauth-scopes', scopesFor[token]);
+    return res;
+  };
+  const s = await startServer({ github });
   t.after(s.close);
 
-  const start = await fetch(`${s.base}/auth/github`, { redirect: 'manual' });
-  assert.equal(start.status, 302);
-  const state = new URL(start.headers.get('location')).searchParams.get('state');
-  const cookie = start.headers.get('set-cookie').split(';')[0];
-  assert.ok(cookie.endsWith(state));
+  const me = async (token) => (await fetch(`${s.base}/api/v1/me/wrapped?year=2025`, { headers: { Authorization: `Bearer ${token}` } })).json();
 
-  const forged = await fetch(`${s.base}/auth/github/callback?code=c&state=${state}`, { redirect: 'manual' });
-  assert.match(forged.headers.get('location'), /#error=invalid_state$/);
+  const standard = await me('standard');
+  assert.deepEqual(standard.meta.access, { scopes: ['read:user'], privateRepoAccess: false });
+  const full = await me('full');
+  assert.deepEqual(full.meta.access, { scopes: ['read:user', 'repo'], privateRepoAccess: true });
+  const unknown = await me('fine-grained');
+  assert.deepEqual(unknown.meta.access, { scopes: null, privateRepoAccess: null });
 
-  const ok = await fetch(`${s.base}/auth/github/callback?code=c&state=${state}`, { redirect: 'manual', headers: { cookie } });
-  assert.equal(ok.headers.get('location'), 'https://app.example/signed-in#access_token=gho_new&token_type=bearer&scope=read%3Auser');
+  const pub = await (await fetch(`${s.base}/api/v1/wrapped/octocat?year=2025`)).json();
+  assert.equal(pub.meta.access, null);
+  assert.equal(pub.privateWork.contributions, 0);
 });
 
 test('config fails fast without a GitHub token', () => {

@@ -21,8 +21,8 @@ const safeEqual = (a, b) => {
 };
 
 /**
- * GitHub OAuth web flow. The access token is handed to the frontend in the URL fragment of
- * OAUTH_SUCCESS_REDIRECT_URL (fragments are never sent to servers); the backend stores nothing.
+ * GitHub OAuth web flow. The access token is handed to the frontend in the URL fragment of an
+ * allowed OAUTH_SUCCESS_REDIRECT_URL (fragments are never sent to servers); the backend stores nothing.
  * The frontend then calls /api/v1/me/wrapped with "Authorization: Bearer <token>".
  */
 function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, logger = console } = {}) {
@@ -39,19 +39,41 @@ function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, lo
     ...(secureCookies ? ['Secure'] : []),
   ].join('; ');
 
-  const finish = (res, params) => {
+  const redirectFor = (index) => oauth.redirectUrls[index] ?? oauth.redirectUrls[0];
+  const finish = (res, redirectIndex, params) => {
     res.set('Set-Cookie', cookie('', 0));
-    res.redirect(302, `${oauth.successRedirectUrl}#${new URLSearchParams(params)}`);
+    res.redirect(302, `${redirectFor(redirectIndex)}#${new URLSearchParams(params)}`);
   };
 
+  /**
+   * Starts sign-in.
+   *   ?private=1      also ask for private repository details (GITHUB_OAUTH_PRIVATE_SCOPES)
+   *   ?redirect=URL   where to return afterwards; must be one of OAUTH_SUCCESS_REDIRECT_URL
+   * The scopes themselves are never taken from the request.
+   */
   router.get('/github', (req, res) => {
+    let redirectIndex = 0;
+    if (req.query.redirect !== undefined) {
+      let wanted;
+      try {
+        wanted = new URL(String(req.query.redirect)).href;
+      } catch {
+        wanted = null;
+      }
+      redirectIndex = wanted ? oauth.redirectUrls.indexOf(wanted) : -1;
+      if (redirectIndex < 0) {
+        throw new HttpError(400, 'invalid_redirect', 'That redirect URL is not allowed. Add it to OAUTH_SUCCESS_REDIRECT_URL.');
+      }
+    }
+    const wantsPrivate = req.query.private === '1';
+
     const state = crypto.randomBytes(16).toString('hex');
-    res.set('Set-Cookie', cookie(state, 600));
+    res.set('Set-Cookie', cookie(`${state}.${redirectIndex}`, 600));
     const url = new URL('https://github.com/login/oauth/authorize');
     url.search = new URLSearchParams({
       client_id: oauth.clientId,
       redirect_uri: oauth.callbackUrl,
-      scope: oauth.scopes,
+      scope: wantsPrivate ? oauth.privateScopes : oauth.scopes,
       state,
     }).toString();
     res.redirect(302, url.toString());
@@ -59,10 +81,11 @@ function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, lo
 
   router.get('/github/callback', async (req, res) => {
     const { code, state, error } = req.query;
-    const expected = readCookie(req, STATE_COOKIE);
-    if (error) return finish(res, { error: String(error) });
+    const [expected, indexPart] = (readCookie(req, STATE_COOKIE) || '').split('.');
+    const redirectIndex = Number.parseInt(indexPart, 10) || 0;
+    if (error) return finish(res, redirectIndex, { error: String(error) });
     if (!code || !state || !expected || !safeEqual(state, expected)) {
-      return finish(res, { error: 'invalid_state' });
+      return finish(res, redirectIndex, { error: 'invalid_state' });
     }
 
     let body;
@@ -81,13 +104,13 @@ function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, lo
       body = await resp.json();
     } catch {
       logger.error('GitHub OAuth token exchange failed (network).');
-      return finish(res, { error: 'exchange_failed' });
+      return finish(res, redirectIndex, { error: 'exchange_failed' });
     }
     if (!body.access_token) {
       logger.warn('GitHub OAuth token exchange rejected:', body.error || 'unknown');
-      return finish(res, { error: body.error || 'exchange_failed' });
+      return finish(res, redirectIndex, { error: body.error || 'exchange_failed' });
     }
-    return finish(res, { access_token: body.access_token, token_type: 'bearer', scope: body.scope || '' });
+    return finish(res, redirectIndex, { access_token: body.access_token, token_type: 'bearer', scope: body.scope || '' });
   });
 
   /** Sign out: revokes the token with GitHub so it cannot be reused. */

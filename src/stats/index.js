@@ -7,9 +7,10 @@ const { analyzePullRequests, analyzeIssues, analyzeReviews, analyzeStars } = req
 const { analyzeCommitClock } = require('./commitClock');
 const { buildPersona } = require('./persona');
 const { buildSlides } = require('./slides');
+const { ratio } = require('./util');
 
 const SECTIONS = [
-  'meta', 'profile', 'summary', 'calendar', 'languages', 'repositories', 'pullRequests',
+  'meta', 'profile', 'summary', 'privateWork', 'calendar', 'languages', 'repositories', 'pullRequests',
   'issues', 'reviews', 'commitClock', 'stars', 'persona', 'slides',
 ];
 
@@ -37,7 +38,29 @@ function buildProfile(user) {
  * @param raw  output of fetchWrappedData
  * @param ctx  { year, range, timeZone, mode, now }
  */
-function buildWrapped(raw, { year, range, timeZone = null, mode, now = new Date() }) {
+/**
+ * Private work GitHub counts but won't describe. `restrictedContributionsCount` is "contributions
+ * the viewer cannot access": they are in the calendar totals, but not in the per-repository,
+ * language, PR or commit details.
+ */
+function analyzePrivateWork(cc, calendar, { mode, access }) {
+  const contributions = cc.restrictedContributionsCount ?? 0;
+  let reason = null;
+  if (contributions > 0) {
+    if (mode === 'public') reason = 'public_lookup';
+    else if (access?.privateRepoAccess === false) reason = 'needs_private_access';
+    else if (access?.privateRepoAccess === true) reason = 'organization_restricted';
+    else reason = 'unknown';
+  }
+  return {
+    contributions,
+    share: ratio(contributions, calendar.totalContributions),
+    detailsHidden: contributions > 0,
+    reason,
+  };
+}
+
+function buildWrapped(raw, { year, range, timeZone = null, mode, access = null, now = new Date() }) {
   const { user } = raw;
   const cc = user.contributionsCollection;
 
@@ -72,6 +95,7 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, now = new Date(
   const reviews = analyzeReviews(cc);
   const commitClock = analyzeCommitClock(raw.commitSample, { timeZone });
   const stars = analyzeStars(raw.stars);
+  const privateWork = analyzePrivateWork(cc, calendar, { mode, access });
 
   const wrapped = {
     meta: {
@@ -81,12 +105,14 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, now = new Date(
       to: range.to,
       isCurrentYear: range.isCurrentYear,
       mode,
+      access,
       includesPrivate: mode === 'authenticated' || cc.hasAnyRestrictedContributions,
       generatedAt: now.toISOString(),
       notes: [],
     },
     profile,
     summary,
+    privateWork,
     calendar,
     languages,
     repositories,
@@ -106,7 +132,18 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, now = new Date(
   if (!raw.commitSample) notes.push('Commit clock was unavailable for this request.');
   else if (commitClock) notes.push('Commit clock is sampled from default-branch commits in your top repositories.');
   if (stars && !stars.complete) notes.push('Stars given is a lower bound; you starred more than we paged through.');
-  if (mode === 'public') notes.push('Public data only. Sign in to include private contributions.');
+  const hidden = privateWork.contributions.toLocaleString('en-US');
+  if (privateWork.reason === 'public_lookup') {
+    notes.push(`${hidden} private contributions are counted in the totals but not shown in detail. Sign in to see more.`);
+  } else if (privateWork.reason === 'needs_private_access') {
+    notes.push(`${hidden} private contributions are counted in your totals. Sign in with private repository access to include their details.`);
+  } else if (privateWork.reason === 'organization_restricted') {
+    notes.push(`${hidden} private contributions are counted in your totals, but their organizations haven't approved this app, so their details stay hidden.`);
+  } else if (privateWork.reason === 'unknown') {
+    notes.push(`${hidden} private contributions are counted in your totals but their details aren't visible to this app.`);
+  } else if (mode === 'public') {
+    notes.push('Public data only. Sign in to include private contributions.');
+  }
 
   return wrapped;
 }

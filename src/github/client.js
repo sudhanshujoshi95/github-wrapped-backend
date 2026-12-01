@@ -10,13 +10,26 @@ const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql';
  */
 function createGitHubClient({ fetchImpl = globalThis.fetch, timeoutMs = 20_000, logger = console } = {}) {
   // GitHub's GraphQL API returns occasional 502/503s on heavy queries; one retry clears most.
-  async function graphql(query, variables, token, opts = {}) {
+  async function request(query, variables, token, opts = {}) {
     try {
       return await graphqlOnce(query, variables, token, opts);
     } catch (err) {
       if (err.code !== 'github_unavailable') throw err;
       return graphqlOnce(query, variables, token, opts);
     }
+  }
+
+  const graphql = async (query, variables, token, opts) => (await request(query, variables, token, opts)).data;
+
+  /**
+   * Same as graphql(), plus the scopes the token was granted (from X-OAuth-Scopes).
+   * `scopes` is null for tokens that don't report them (fine-grained PATs, GitHub App tokens).
+   */
+  async function graphqlWithScopes(query, variables, token, opts) {
+    const { data, headers } = await request(query, variables, token, opts);
+    const header = headers.get('x-oauth-scopes');
+    const scopes = header === null ? null : header.split(',').map((s) => s.trim()).filter(Boolean);
+    return { data, scopes };
   }
 
   async function graphqlOnce(query, variables, token, { timeout = timeoutMs } = {}) {
@@ -73,10 +86,10 @@ function createGitHubClient({ fetchImpl = globalThis.fetch, timeoutMs = 20_000, 
       // Partial data (e.g. one sampled repo is gone) is still usable.
       logger.warn('GitHub GraphQL partial errors:', errors.map((e) => e.type || 'UNKNOWN').join(', '));
     }
-    return body.data;
+    return { data: body.data, headers: res.headers };
   }
 
-  return { graphql };
+  return { graphql, graphqlWithScopes };
 }
 
 module.exports = { createGitHubClient, GITHUB_GRAPHQL_URL };

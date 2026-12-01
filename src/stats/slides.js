@@ -11,7 +11,7 @@ const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
  */
 function buildSlides(w) {
   const name = w.profile.name || w.profile.login;
-  const { calendar, languages, repositories, pullRequests, reviews, commitClock, stars, persona } = w;
+  const { calendar, languages, repositories, pullRequests, reviews, commitClock, stars, persona, privateWork } = w;
 
   const slides = [
     {
@@ -20,6 +20,13 @@ function buildSlides(w) {
       value: calendar.totalContributions,
       unit: plural(calendar.totalContributions, 'contribution'),
       caption: `across ${fmt(calendar.activeDays)} active ${plural(calendar.activeDays, 'day')}`,
+    },
+    privateWork.contributions >= 10 && privateWork.share >= 0.1 && {
+      id: 'private-work',
+      title: 'Behind closed doors',
+      value: privateWork.contributions,
+      unit: `private ${plural(privateWork.contributions, 'contribution')}`,
+      caption: `${privateWork.share >= 1 ? 100 : Math.min(99, Math.round(privateWork.share * 100))}% of everything you shipped this year happened in private repositories`,
     },
     calendar.busiestDay && {
       id: 'busiest-day',

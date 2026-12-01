@@ -41,16 +41,23 @@ function createWrappedService({ client, serverToken, cache = createCache(), now 
     const key = tokenKey(userToken);
     let viewer;
     try {
-      viewer = await cache.wrap(`viewer-login:${key}`, () => client.graphql(VIEWER_QUERY, {}, userToken));
+      viewer = await cache.wrap(`viewer-login:${key}`, () => client.graphqlWithScopes(VIEWER_QUERY, {}, userToken));
     } catch (err) {
       if (err.code === 'bad_credentials') {
         throw new HttpError(401, 'invalid_token', 'Your GitHub token is invalid or expired. Sign in again.');
       }
       throw err;
     }
-    const login = viewer.viewer.login;
+    const login = viewer.data.viewer.login;
+    const access = {
+      scopes: viewer.scopes,
+      // null = the token doesn't report scopes (e.g. a fine-grained token), so we can't tell.
+      privateRepoAccess: viewer.scopes ? viewer.scopes.includes('repo') : null,
+    };
     const loaded = await load(`viewer:${key}:${year}`, login, userToken, year);
-    const wrapped = buildWrapped(loaded.raw, { year, range: loaded.range, timeZone, mode: 'authenticated', now: now() });
+    const wrapped = buildWrapped(loaded.raw, {
+      year, range: loaded.range, timeZone, mode: 'authenticated', access, now: now(),
+    });
     return { wrapped, raw: loaded.raw };
   }
 
