@@ -1,0 +1,72 @@
+'use strict';
+
+const express = require('express');
+const cors = require('cors');
+const { rateLimit } = require('./lib/rateLimit');
+const { HttpError } = require('./lib/errors');
+const { wrappedRouter, legacyRouter } = require('./routes/wrapped');
+const { authRouter } = require('./routes/auth');
+const { SECTIONS } = require('./stats');
+
+function createApp({ config, service, fetchImpl = globalThis.fetch, logger = console }) {
+  const app = express();
+  app.disable('x-powered-by');
+  if (config.trustProxy) app.set('trust proxy', true);
+
+  app.use(cors({ origin: config.corsOrigin }));
+  app.use((req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+
+  app.get('/', (req, res) => {
+    res.json({
+      name: 'GitHub Wrapped API',
+      features: { signIn: Boolean(config.oauth) },
+      endpoints: {
+        'GET /api/v1/wrapped/:username': 'Full Wrapped for a public profile. Query: year, tz',
+        'GET /api/v1/wrapped/:username/:section': `One section: ${SECTIONS.join(', ')}`,
+        'GET /api/v1/me/wrapped': 'Your own Wrapped (incl. private) — header Authorization: Bearer <GitHub token>',
+        'GET /api/v1/me/wrapped/:section': 'One section of your own Wrapped',
+        'GET /auth/github': config.oauth ? 'Start GitHub sign-in' : 'GitHub sign-in (not configured)',
+        'POST /auth/github/revoke': 'Sign out (revoke token)',
+        'GET /github-wrapped/:username': 'Legacy response shape (Flutter app)',
+        'GET /health': 'Health check',
+      },
+    });
+  });
+  app.get('/health', (req, res) => res.json({ status: 'ok' }));
+
+  const limiter = rateLimit(config.rateLimit);
+  app.use('/api', limiter);
+  app.use('/github-wrapped', limiter);
+  app.use('/auth', limiter);
+
+  app.use('/api/v1', wrappedRouter(service));
+  app.use('/auth', authRouter(config, { fetchImpl, logger }));
+  app.use(legacyRouter(service));
+
+  app.use((req, res, next) => next(new HttpError(404, 'not_found', 'No such endpoint. See GET / for the list.')));
+
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    const status = err instanceof HttpError ? err.status : 500;
+    if (status >= 500) logger.error(`[${req.method} ${req.path}]`, err.code || err.name, err.message);
+    if (err.details?.resetAt) {
+      const seconds = Math.ceil((Date.parse(err.details.resetAt) - Date.now()) / 1000);
+      if (seconds > 0) res.set('Retry-After', String(seconds));
+    }
+    res.set('Cache-Control', 'no-store');
+    res.status(status).json({
+      error: {
+        code: err instanceof HttpError ? err.code : 'internal_error',
+        message: err instanceof HttpError ? err.message : 'Something went wrong.',
+        ...(err.details ? { details: err.details } : {}),
+      },
+    });
+  });
+
+  return app;
+}
+
+module.exports = { createApp };

@@ -1,0 +1,60 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const { fetchWrappedData } = require('./github/fetchWrapped');
+const { VIEWER_QUERY } = require('./github/queries');
+const { buildWrapped } = require('./stats');
+const { createCache } = require('./lib/cache');
+const { yearRange } = require('./lib/validate');
+const { HttpError } = require('./lib/errors');
+
+const tokenKey = (token) => crypto.createHash('sha256').update(token).digest('hex').slice(0, 32);
+
+/**
+ * Fetches (with caching) and builds Wrapped data in two modes:
+ *  - public: any username, using the server's token (public activity only)
+ *  - authenticated: the caller's own GitHub token, so private contributions can be included
+ */
+function createWrappedService({ client, serverToken, cache = createCache(), now = () => new Date(), logger = console }) {
+  async function load(cacheKey, login, token, year) {
+    const range = yearRange(year, now());
+    const raw = await cache.wrap(cacheKey, () => fetchWrappedData(client, { login, token, range, logger }));
+    return { raw, range };
+  }
+
+  async function getPublic(username, { year, timeZone = null }) {
+    let loaded;
+    try {
+      loaded = await load(`public:${username.toLowerCase()}:${year}`, username, serverToken, year);
+    } catch (err) {
+      if (err.code === 'bad_credentials') {
+        logger.error('The server GITHUB_ACCESS_TOKEN was rejected by GitHub. Rotate it.');
+        throw new HttpError(502, 'server_token_invalid', 'The server is not able to talk to GitHub right now.');
+      }
+      throw err;
+    }
+    const wrapped = buildWrapped(loaded.raw, { year, range: loaded.range, timeZone, mode: 'public', now: now() });
+    return { wrapped, raw: loaded.raw };
+  }
+
+  async function getForViewer(userToken, { year, timeZone = null }) {
+    const key = tokenKey(userToken);
+    let viewer;
+    try {
+      viewer = await cache.wrap(`viewer-login:${key}`, () => client.graphql(VIEWER_QUERY, {}, userToken));
+    } catch (err) {
+      if (err.code === 'bad_credentials') {
+        throw new HttpError(401, 'invalid_token', 'Your GitHub token is invalid or expired. Sign in again.');
+      }
+      throw err;
+    }
+    const login = viewer.viewer.login;
+    const loaded = await load(`viewer:${key}:${year}`, login, userToken, year);
+    const wrapped = buildWrapped(loaded.raw, { year, range: loaded.range, timeZone, mode: 'authenticated', now: now() });
+    return { wrapped, raw: loaded.raw };
+  }
+
+  return { getPublic, getForViewer };
+}
+
+module.exports = { createWrappedService };

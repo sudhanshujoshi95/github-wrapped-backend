@@ -1,0 +1,118 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const express = require('express');
+const { HttpError } = require('../lib/errors');
+
+const STATE_COOKIE = 'gw_oauth_state';
+
+function readCookie(req, name) {
+  for (const part of (req.get('cookie') || '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return decodeURIComponent(v.join('='));
+  }
+  return null;
+}
+
+const safeEqual = (a, b) => {
+  const ab = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+};
+
+/**
+ * GitHub OAuth web flow. The access token is handed to the frontend in the URL fragment of
+ * OAUTH_SUCCESS_REDIRECT_URL (fragments are never sent to servers); the backend stores nothing.
+ * The frontend then calls /api/v1/me/wrapped with "Authorization: Bearer <token>".
+ */
+function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, logger = console } = {}) {
+  const router = express.Router();
+
+  router.use((req, res, next) => {
+    if (!oauth) return next(new HttpError(404, 'oauth_disabled', 'GitHub sign-in is not configured on this server.'));
+    res.set('Cache-Control', 'no-store');
+    return next();
+  });
+
+  const cookie = (value, maxAge) => [
+    `${STATE_COOKIE}=${value}`, 'Path=/auth', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAge}`,
+    ...(secureCookies ? ['Secure'] : []),
+  ].join('; ');
+
+  const finish = (res, params) => {
+    res.set('Set-Cookie', cookie('', 0));
+    res.redirect(302, `${oauth.successRedirectUrl}#${new URLSearchParams(params)}`);
+  };
+
+  router.get('/github', (req, res) => {
+    const state = crypto.randomBytes(16).toString('hex');
+    res.set('Set-Cookie', cookie(state, 600));
+    const url = new URL('https://github.com/login/oauth/authorize');
+    url.search = new URLSearchParams({
+      client_id: oauth.clientId,
+      redirect_uri: oauth.callbackUrl,
+      scope: oauth.scopes,
+      state,
+    }).toString();
+    res.redirect(302, url.toString());
+  });
+
+  router.get('/github/callback', async (req, res) => {
+    const { code, state, error } = req.query;
+    const expected = readCookie(req, STATE_COOKIE);
+    if (error) return finish(res, { error: String(error) });
+    if (!code || !state || !expected || !safeEqual(state, expected)) {
+      return finish(res, { error: 'invalid_state' });
+    }
+
+    let body;
+    try {
+      const resp = await fetchImpl('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: oauth.clientId,
+          client_secret: oauth.clientSecret,
+          code: String(code),
+          redirect_uri: oauth.callbackUrl,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      body = await resp.json();
+    } catch {
+      logger.error('GitHub OAuth token exchange failed (network).');
+      return finish(res, { error: 'exchange_failed' });
+    }
+    if (!body.access_token) {
+      logger.warn('GitHub OAuth token exchange rejected:', body.error || 'unknown');
+      return finish(res, { error: body.error || 'exchange_failed' });
+    }
+    return finish(res, { access_token: body.access_token, token_type: 'bearer', scope: body.scope || '' });
+  });
+
+  /** Sign out: revokes the token with GitHub so it cannot be reused. */
+  router.post('/github/revoke', async (req, res) => {
+    const match = /^Bearer\s+(\S+)$/i.exec(req.get('authorization') || '');
+    if (!match) throw new HttpError(401, 'missing_token', 'Send the token to revoke as a Bearer token.');
+    const basic = Buffer.from(`${oauth.clientId}:${oauth.clientSecret}`).toString('base64');
+    const resp = await fetchImpl(`https://api.github.com/applications/${oauth.clientId}/token`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Basic ${basic}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'github-wrapped-backend',
+      },
+      body: JSON.stringify({ access_token: match[1] }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (resp.status !== 204 && resp.status !== 404) {
+      throw new HttpError(502, 'revoke_failed', 'GitHub did not revoke the token.');
+    }
+    res.status(204).end();
+  });
+
+  return router;
+}
+
+module.exports = { authRouter };

@@ -1,0 +1,152 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { calendarFor, rawWrapped } = require('./fixtures');
+const { analyzeCalendar } = require('../src/stats/calendar');
+const { analyzeLanguages } = require('../src/stats/languages');
+const { analyzeCommitClock, localTime } = require('../src/stats/commitClock');
+const { buildWrapped } = require('../src/stats');
+const { toLegacyResponse } = require('../src/stats/legacy');
+const { yearRange } = require('../src/lib/validate');
+
+test('calendar: streaks, breaks and busiest periods', () => {
+  const cal = calendarFor(2025, {
+    '2025-01-01': 1, '2025-01-02': 2, '2025-01-03': 3, // 3-day streak
+    '2025-01-10': 9, // busiest day (a Friday)
+    '2025-12-31': 1,
+  });
+  const s = analyzeCalendar(cal, { year: 2025, lastDate: '2025-12-31', isCurrentYear: false });
+  assert.equal(s.totalContributions, 16);
+  assert.equal(s.activeDays, 5);
+  assert.equal(s.daysCounted, 365);
+  assert.deepEqual(s.longestStreak, { length: 3, start: '2025-01-01', end: '2025-01-03' });
+  assert.deepEqual(s.busiestDay, { date: '2025-01-10', count: 9, weekday: 'Friday' });
+  assert.equal(s.busiestMonth.name, 'January');
+  assert.equal(s.currentStreak, null);
+  assert.deepEqual(s.longestBreak, { length: 354, start: '2025-01-11', end: '2025-12-30' });
+  assert.equal(s.heatmap.length, 365);
+});
+
+test('calendar: ignores days outside the year and after lastDate; current streak forgives today', () => {
+  const cal = calendarFor(2026, { '2026-05-08': 1, '2026-05-09': 1, '2026-05-11': 1 }, '2026-05-12');
+  cal.weeks[0].contributionDays.unshift({ date: '2025-12-31', contributionCount: 50, weekday: 3 });
+  const s = analyzeCalendar(cal, { year: 2026, lastDate: '2026-05-12', isCurrentYear: true });
+  assert.equal(s.totalContributions, 3);
+  assert.equal(s.currentStreak, 1); // today (05-12) not counted against you; 05-11 active, 05-10 not
+  assert.equal(s.longestStreak.length, 2);
+});
+
+test('calendar: empty year', () => {
+  const s = analyzeCalendar(calendarFor(2024), { year: 2024, lastDate: '2024-12-31', isCurrentYear: false });
+  assert.equal(s.totalContributions, 0);
+  assert.equal(s.busiestDay, null);
+  assert.equal(s.busiestMonth, null);
+  assert.equal(s.longestBreak, null);
+  assert.equal(s.longestStreak.length, 0);
+});
+
+test('languages: commits are split by code share', () => {
+  const { user } = rawWrapped();
+  const l = analyzeLanguages(user.contributionsCollection.commitContributionsByRepository);
+  // Go: 30 * 0.75 = 22.5, Rust: 10 (primary fallback), Shell: 7.5 -> total 40
+  assert.deepEqual(l.top.map((x) => [x.name, x.percent]), [['Go', 56.3], ['Rust', 25], ['Shell', 18.8]]);
+  assert.equal(l.favourite.name, 'Go');
+  assert.equal(l.significantCount, 3);
+});
+
+test('commit clock: uses the author offset by default, or converts to a requested tz', () => {
+  assert.deepEqual(localTime('2025-03-01T23:15:00+05:30'), { hour: 23, weekday: 6 });
+  assert.equal(localTime('2025-03-01T23:15:00+05:30', 'UTC').hour, 17);
+
+  const { commitSample } = rawWrapped();
+  const c = analyzeCommitClock(commitSample);
+  assert.equal(c.commitsAnalyzed, 3);
+  assert.equal(c.peakHour.hour, 23);
+  assert.equal(c.peakHour.label, '11 PM');
+  assert.equal(c.persona, 'Evening Hacker');
+  assert.equal(c.messages.fixCommits, 2);
+  assert.equal(c.messages.topWords[0].word, 'parser');
+  assert.equal(analyzeCommitClock(null), null);
+  assert.equal(analyzeCommitClock([{ nameWithOwner: 'a/b', commits: [] }]), null);
+});
+
+test('buildWrapped: full response with slides and persona', () => {
+  const now = new Date('2026-12-01T00:00:00Z');
+  const w = buildWrapped(rawWrapped(), { year: 2025, range: yearRange(2025, now), mode: 'public', now });
+
+  assert.equal(w.meta.year, 2025);
+  assert.equal(w.summary.totalContributions, 38);
+  assert.equal(w.summary.commits, 40);
+  assert.equal(w.calendar.busiestDay.date, '2025-07-04');
+  assert.equal(w.calendar.longestStreak.length, 3);
+  assert.equal(w.repositories.top[0].nameWithOwner, 'octocat/new-thing');
+  assert.equal(w.repositories.commitsToOtherRepositories, 10);
+  assert.equal(w.repositories.created.count, 1);
+  assert.equal(w.repositories.mostStarred.stars, 100);
+  assert.equal(w.pullRequests.merged, 1);
+  assert.equal(w.pullRequests.mergeRate, 0.5);
+  assert.equal(w.pullRequests.fastestMerge.minutes, 150);
+  assert.equal(w.pullRequests.toOtherRepositories, 1);
+  assert.equal(w.pullRequests.biggest.title, 'Add feature');
+  assert.equal(w.issues.closed, 1);
+  assert.equal(w.reviews.total, 4);
+  assert.equal(w.stars.given, 1);
+  assert.equal(w.profile.yearsOnGitHub, 14);
+  assert.ok(w.persona.archetype.title);
+  assert.equal(w.slides[0].id, 'intro');
+  assert.ok(w.slides.some((s) => s.id === 'archetype'));
+  assert.ok(w.meta.notes.some((n) => n.includes('Public data only')));
+});
+
+test('buildWrapped: survives missing optional sections', () => {
+  const now = new Date('2026-12-01T00:00:00Z');
+  const raw = rawWrapped({ raw: { activity: null, stars: null, commitSample: null } });
+  const w = buildWrapped(raw, { year: 2025, range: yearRange(2025, now), mode: 'authenticated', now });
+  assert.equal(w.pullRequests, null);
+  assert.equal(w.commitClock, null);
+  assert.equal(w.stars, null);
+  assert.equal(w.meta.includesPrivate, true);
+  assert.ok(w.slides.length >= 3);
+});
+
+test('legacy response keeps the shape the Flutter app parses', () => {
+  const now = new Date('2026-12-01T00:00:00Z');
+  const raw = rawWrapped();
+  const legacy = toLegacyResponse(buildWrapped(raw, { year: 2025, range: yearRange(2025, now), mode: 'public', now }), raw);
+  assert.equal(legacy.profileData.login, 'octocat');
+  assert.deepEqual(legacy.profileData.followers, { totalCount: 10 });
+  assert.deepEqual(legacy.mostActiveDay, { mostActiveDay: '2025-07-04', maxContributions: 20 });
+  assert.deepEqual(legacy.mostContributedRepo, { mostContributedRepo: 'new-thing', maxCommits: 30 });
+  assert.equal(typeof legacy.longestStreak, 'number');
+  assert.deepEqual(legacy.mostUsedLanguages[0], { language: 'Go', count: 1 });
+  assert.equal(legacy.reposIn2024.length, 1);
+  assert.deepEqual(legacy.reposIn2024[0].languages, { nodes: [{ name: 'Go' }] });
+  assert.equal(legacy.mergesDone, 1);
+  assert.equal(legacy.prsAndIssuesIn2024.prsIn2024[0].repository.name, 'lib');
+});
+
+test('yearRange clamps the current year to now', () => {
+  const now = new Date('2026-12-01T10:00:00Z');
+  const r = yearRange(2026, now);
+  assert.equal(r.from, '2026-01-01T00:00:00.000Z');
+  assert.equal(r.to, now.toISOString());
+  assert.equal(r.toDate, '2026-12-01');
+  assert.equal(r.isCurrentYear, true);
+  assert.equal(yearRange(2025, now).to, '2025-12-31T23:59:59.000Z');
+});
+
+test('persona: PRs to private team repos are not "open source"', () => {
+  const now = new Date('2026-12-01T00:00:00Z');
+  const raw = rawWrapped();
+  const pr = raw.activity.pullRequests.nodes[0];
+  const prs = Array.from({ length: 30 }, (_, i) => ({ ...pr, url: `p${i}`, repository: { nameWithOwner: 'acme/internal', isPrivate: true } }));
+  raw.activity.pullRequests = { total: 30, merged: 30, nodes: prs };
+  const w = buildWrapped(raw, { year: 2025, range: yearRange(2025, now), mode: 'public', now });
+  assert.equal(w.pullRequests.toOtherRepositories, 30);
+  assert.equal(w.pullRequests.toOpenSource, 0);
+  assert.equal(w.summary.pullRequests, 30, 'summary agrees with the PR section');
+  const ids = w.persona.badges.map((b) => b.id);
+  assert.ok(!ids.includes('open-sourcerer'));
+  assert.ok(ids.includes('team-player'));
+});

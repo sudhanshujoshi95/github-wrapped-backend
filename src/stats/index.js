@@ -1,0 +1,114 @@
+'use strict';
+
+const { analyzeCalendar } = require('./calendar');
+const { analyzeLanguages } = require('./languages');
+const { analyzeRepositories } = require('./repositories');
+const { analyzePullRequests, analyzeIssues, analyzeReviews, analyzeStars } = require('./collaboration');
+const { analyzeCommitClock } = require('./commitClock');
+const { buildPersona } = require('./persona');
+const { buildSlides } = require('./slides');
+
+const SECTIONS = [
+  'meta', 'profile', 'summary', 'calendar', 'languages', 'repositories', 'pullRequests',
+  'issues', 'reviews', 'commitClock', 'stars', 'persona', 'slides',
+];
+
+function buildProfile(user) {
+  return {
+    login: user.login,
+    name: user.name,
+    avatarUrl: user.avatarUrl,
+    url: user.url,
+    bio: user.bio,
+    company: user.company,
+    location: user.location,
+    websiteUrl: user.websiteUrl,
+    twitterUsername: user.twitterUsername,
+    createdAt: user.createdAt,
+    yearsOnGitHub: null,
+    followers: user.followers?.totalCount ?? 0,
+    following: user.following?.totalCount ?? 0,
+    publicRepositories: user.publicRepos?.totalCount ?? 0,
+  };
+}
+
+/**
+ * Turns raw GitHub data into the Wrapped response.
+ * @param raw  output of fetchWrappedData
+ * @param ctx  { year, range, timeZone, mode, now }
+ */
+function buildWrapped(raw, { year, range, timeZone = null, mode, now = new Date() }) {
+  const { user } = raw;
+  const cc = user.contributionsCollection;
+
+  const profile = buildProfile(user);
+  profile.yearsOnGitHub = Math.max(0, year - new Date(user.createdAt).getUTCFullYear());
+
+  const calendar = analyzeCalendar(cc.contributionCalendar, {
+    year,
+    lastDate: range.toDate,
+    isCurrentYear: range.isCurrentYear,
+  });
+
+  const pullRequests = analyzePullRequests(raw.activity, { login: user.login });
+  const issues = analyzeIssues(raw.activity);
+
+  // PR/issue totals come from search when available so the summary matches the PR/issue
+  // sections (search can see private repos the token has access to; the contribution
+  // counters report those only as anonymous "restricted" contributions).
+  const summary = {
+    totalContributions: calendar.totalContributions,
+    commits: cc.totalCommitContributions,
+    pullRequests: pullRequests?.opened ?? cc.totalPullRequestContributions,
+    issues: issues?.opened ?? cc.totalIssueContributions,
+    reviews: cc.totalPullRequestReviewContributions,
+    repositoriesCreated: cc.totalRepositoryContributions,
+    privateContributions: cc.restrictedContributionsCount,
+    activeDays: calendar.activeDays,
+  };
+
+  const languages = analyzeLanguages(cc.commitContributionsByRepository);
+  const repositories = analyzeRepositories(user, { year });
+  const reviews = analyzeReviews(cc);
+  const commitClock = analyzeCommitClock(raw.commitSample, { timeZone });
+  const stars = analyzeStars(raw.stars);
+
+  const wrapped = {
+    meta: {
+      username: user.login,
+      year,
+      from: range.from,
+      to: range.to,
+      isCurrentYear: range.isCurrentYear,
+      mode,
+      includesPrivate: mode === 'authenticated' || cc.hasAnyRestrictedContributions,
+      generatedAt: now.toISOString(),
+      notes: [],
+    },
+    profile,
+    summary,
+    calendar,
+    languages,
+    repositories,
+    pullRequests,
+    issues,
+    reviews,
+    commitClock,
+    stars,
+  };
+
+  wrapped.persona = buildPersona(wrapped);
+  wrapped.slides = buildSlides(wrapped);
+
+  const notes = wrapped.meta.notes;
+  if (!pullRequests) notes.push('Pull request and issue details were unavailable from GitHub search.');
+  else if (pullRequests.sampled) notes.push(`Pull request details are based on the first ${pullRequests.analyzed} of ${pullRequests.opened}.`);
+  if (!raw.commitSample) notes.push('Commit clock was unavailable for this request.');
+  else if (commitClock) notes.push('Commit clock is sampled from default-branch commits in your top repositories.');
+  if (stars && !stars.complete) notes.push('Stars given is a lower bound; you starred more than we paged through.');
+  if (mode === 'public') notes.push('Public data only. Sign in to include private contributions.');
+
+  return wrapped;
+}
+
+module.exports = { buildWrapped, SECTIONS };
