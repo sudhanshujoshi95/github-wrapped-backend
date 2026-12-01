@@ -53,7 +53,7 @@ function buildSlides(w) {
       title: 'Your language of the year',
       value: languages.favourite.name,
       color: languages.favourite.color,
-      caption: `${languages.favourite.percent}% of your commits${languages.count > 1 ? `, out of ${languages.count} languages` : ''}`,
+      caption: `${languages.favourite.percent}% of the code you worked on${languages.count > 1 ? `, out of ${languages.count} languages` : ''}`,
     },
     repositories.top[0] && {
       id: 'top-repository',

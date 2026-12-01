@@ -3,17 +3,21 @@
 const { round } = require('./util');
 
 /**
- * Languages of the year, weighted by how much you committed: each repository's commits are
- * split across its languages in proportion to their share of the code (bytes).
+ * Languages of the year. Every repository you committed to adds its languages by their share
+ * of the repository's code (bytes), weighted by the square root of your commits there, so one
+ * very busy repository doesn't drown out all the others. (Same method as git-wrapped.com,
+ * gabriel-pineda/git-wrapped-api, MIT.)
  */
 function analyzeLanguages(commitContributions = []) {
   const langs = new Map();
 
   for (const entry of commitContributions) {
     const commits = entry.contributions?.totalCount ?? 0;
+    const weight = Math.sqrt(commits);
     const repo = entry.repository || {};
     const edges = repo.languages?.edges ?? [];
-    const size = edges.reduce((sum, e) => sum + e.size, 0);
+    // Share of the whole repository (totalSize), not just of the languages returned.
+    const size = repo.languages?.totalSize || edges.reduce((sum, e) => sum + e.size, 0);
 
     let parts;
     if (size > 0) {
@@ -25,8 +29,9 @@ function analyzeLanguages(commitContributions = []) {
     }
 
     for (const part of parts) {
-      const rec = langs.get(part.name) || { name: part.name, color: part.color ?? null, weight: 0, repositories: 0 };
-      rec.weight += commits * part.share;
+      const rec = langs.get(part.name) || { name: part.name, color: part.color ?? null, weight: 0, commits: 0, repositories: 0 };
+      rec.weight += weight * part.share;
+      rec.commits += commits * part.share;
       rec.repositories += 1;
       langs.set(part.name, rec);
     }
@@ -40,7 +45,7 @@ function analyzeLanguages(commitContributions = []) {
       name: l.name,
       color: l.color,
       percent: totalWeight ? round((l.weight / totalWeight) * 100) : 0,
-      commits: round(l.weight),
+      commits: round(l.commits), // commits attributed to this language (by code share)
       repositories: l.repositories,
     }));
 

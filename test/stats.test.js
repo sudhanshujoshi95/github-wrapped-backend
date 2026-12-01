@@ -46,13 +46,27 @@ test('calendar: empty year', () => {
   assert.equal(s.longestStreak.length, 0);
 });
 
-test('languages: commits are split by code share', () => {
+test('languages: code share weighted by the square root of commits', () => {
   const { user } = rawWrapped();
   const l = analyzeLanguages(user.contributionsCollection.commitContributionsByRepository);
-  // Go: 30 * 0.75 = 22.5, Rust: 10 (primary fallback), Shell: 7.5 -> total 40
-  assert.deepEqual(l.top.map((x) => [x.name, x.percent]), [['Go', 56.3], ['Rust', 25], ['Shell', 18.8]]);
+  // Go: √30·0.75 = 4.108, Rust: √10 = 3.162 (primary fallback), Shell: √30·0.25 = 1.369 -> 8.639
+  assert.deepEqual(l.top.map((x) => [x.name, x.percent]), [['Go', 47.5], ['Rust', 36.6], ['Shell', 15.8]]);
+  assert.deepEqual(l.top.map((x) => x.commits), [22.5, 10, 7.5]);
   assert.equal(l.favourite.name, 'Go');
   assert.equal(l.significantCount, 3);
+});
+
+test('languages: share is of the whole repository (totalSize), matching git-wrapped.com', () => {
+  // A repo whose 6 returned languages cover only half its code.
+  const l = analyzeLanguages([{
+    contributions: { totalCount: 4 },
+    repository: { languages: { totalSize: 200, edges: [{ size: 60, node: { name: 'C++' } }, { size: 40, node: { name: 'HTML' } }] } },
+  }, {
+    contributions: { totalCount: 1 },
+    repository: { languages: { totalSize: 10, edges: [{ size: 10, node: { name: 'HTML' } }] } },
+  }]);
+  // C++: √4·0.3 = 0.6; HTML: √4·0.2 + √1·1 = 1.4
+  assert.deepEqual(l.top.map((x) => [x.name, x.percent]), [['HTML', 70], ['C++', 30]]);
 });
 
 test('commit clock: uses the author offset by default, or converts to a requested tz', () => {

@@ -84,7 +84,8 @@ const REPO_CONTRIBUTIONS_QUERY = /* GraphQL */ `
             stargazerCount
             owner { login }
             primaryLanguage { name color }
-            languages(first: 10, orderBy: { field: SIZE, direction: DESC }) {
+            languages(first: 6, orderBy: { field: SIZE, direction: DESC }) {
+              totalSize
               edges { size node { name color } }
             }
           }
