@@ -69,7 +69,7 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, access = null, 
 
   const calendar = analyzeCalendar(cc.contributionCalendar, {
     year,
-    lastDate: range.toDate,
+    lastDate: range.lastCalendarDate ?? range.toDate,
     isCurrentYear: range.isCurrentYear,
   });
 
@@ -106,6 +106,8 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, access = null, 
       isCurrentYear: range.isCurrentYear,
       mode,
       access,
+      // 'profile' = daily counts from the public profile calendar (matches github.com); 'api' = GraphQL.
+      calendarSource: raw.calendarSource ?? 'api',
       includesPrivate: mode === 'authenticated' || cc.hasAnyRestrictedContributions,
       generatedAt: now.toISOString(),
       notes: [],

@@ -1,6 +1,7 @@
 'use strict';
 
 const { GitHubError } = require('../lib/errors');
+const { fetchPublicCalendar, toContributionCalendar } = require('./publicCalendar');
 const {
   PROFILE_QUERY,
   REPO_CONTRIBUTIONS_QUERY,
@@ -117,20 +118,41 @@ async function fetchCommitSample(client, { login, token, range }) {
 }
 
 /**
+ * If GitHub's public profile calendar shows more contributions than the API returned, use the
+ * profile's daily counts (that's what people see on GitHub) and count the difference as
+ * private work the API won't describe. Returns which source the calendar came from.
+ */
+function reconcileWithProfileCalendar(cc, profileCalendar, range) {
+  if (!profileCalendar) return 'api';
+  const days = profileCalendar.days.filter((d) => d.date >= range.fromDate && d.date <= (range.lastCalendarDate ?? range.toDate));
+  const profileTotal = days.reduce((sum, d) => sum + d.count, 0);
+  const apiTotal = cc.contributionCalendar?.totalContributions ?? 0;
+  if (profileTotal <= apiTotal) return 'api';
+
+  cc.contributionCalendar = toContributionCalendar(days);
+  cc.restrictedContributionsCount = (cc.restrictedContributionsCount ?? 0) + (profileTotal - apiTotal);
+  cc.hasAnyRestrictedContributions = true;
+  return 'profile';
+}
+
+/**
  * Everything the stats layer needs for one user and year, fetched as parallel GitHub calls.
  * Profile and per-repo contributions are required; PR/issue search, stars and the commit
  * sample degrade to null if GitHub has trouble with them.
  */
-async function fetchWrappedData(client, { login, token, range, logger = console }) {
+async function fetchWrappedData(client, {
+  login, token, range, logger = console, publicCalendar = false, pageFetch = globalThis.fetch,
+}) {
   const vars = { login, from: range.from, to: range.to };
   const notFound = () => new GitHubError(404, 'user_not_found', 'No GitHub user with that username.');
 
-  const [profile, repoContributions, activity, stars, commitSample] = await Promise.all([
+  const [profile, repoContributions, activity, stars, commitSample, profileCalendar] = await Promise.all([
     client.graphql(PROFILE_QUERY, vars, token),
     client.graphql(REPO_CONTRIBUTIONS_QUERY, vars, token),
     optional(fetchActivity(client, { login, token, range }), logger, 'activity'),
     optional(fetchStarsGiven(client, { login, token, range }), logger, 'stars'),
     optional(fetchCommitSample(client, { login, token, range }), logger, 'commitSample'),
+    publicCalendar ? optional(fetchPublicCalendar(login, range, { fetchImpl: pageFetch }), logger, 'profileCalendar') : null,
   ]);
 
   if (!profile?.user || !repoContributions?.user) throw notFound();
@@ -143,7 +165,8 @@ async function fetchWrappedData(client, { login, token, range, logger = console 
         repoContributions.user.contributionsCollection.commitContributionsByRepository,
     },
   };
-  return { user, activity, stars, commitSample };
+  const calendarSource = reconcileWithProfileCalendar(user.contributionsCollection, profileCalendar, range);
+  return { user, activity, stars, commitSample, calendarSource };
 }
 
 module.exports = { fetchWrappedData };

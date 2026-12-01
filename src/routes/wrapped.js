@@ -8,7 +8,7 @@ const { toLegacyResponse } = require('../stats/legacy');
 
 const publicCacheHeader = (year, now = new Date()) => (year < now.getUTCFullYear()
   ? 'public, max-age=300, s-maxage=86400, stale-while-revalidate=604800'
-  : 'public, max-age=60, s-maxage=3600, stale-while-revalidate=86400');
+  : 'public, max-age=60, s-maxage=600, stale-while-revalidate=3600');
 
 function bearerToken(req) {
   const match = /^Bearer\s+(\S+)$/i.exec(req.get('authorization') || '');

@@ -72,6 +72,8 @@ async function startServer({ github = fakeGitHub(), env = {} } = {}) {
   const config = loadConfig({ GITHUB_ACCESS_TOKEN: 'server-token', RATE_LIMIT_PER_MINUTE: '1000', ...env });
   const service = createWrappedService({
     client: createGitHubClient({ fetchImpl: github.fetchImpl, logger: silent }),
+    // Never touch the real github.com in tests; default: the profile page is unavailable.
+    pageFetch: github.pageFetch ?? (async () => new Response('', { status: 503 })),
     serverToken: config.githubToken,
     cache: createCache(),
     logger: silent,
@@ -305,4 +307,39 @@ test('client retries a transient GitHub 502 once, but not twice', async () => {
     createGitHubClient({ fetchImpl: flaky(2), logger: silent }).graphql('query Viewer { viewer { login } }', {}, 't'),
     { status: 502, code: 'github_unavailable' },
   );
+});
+
+/** Minimal stand-in for github.com/users/<login>/contributions. */
+function calendarPage(counts) {
+  const cells = Object.entries(counts).map(([date, n], i) =>
+    `<td tabindex="0" data-date="${date}" id="day-${i}" data-level="1" class="ContributionCalendar-day"></td>`
+    + `<tool-tip for="day-${i}" class="sr-only">${n === 0 ? 'No contributions' : `${n} contribution${n === 1 ? '' : 's'}`} on some day.</tool-tip>`);
+  return `<table>${cells.join('')}</table>`;
+}
+
+test('public lookup: profile calendar wins when it shows more (shared private work)', async (t) => {
+  const github = fakeGitHub();
+  // Fixture API calendar for 2025 totals 38; the profile page shows 38 + 1,000 hidden private.
+  github.pageFetch = async (url) => {
+    assert.match(String(url), /^https:\/\/github\.com\/users\/octocat\/contributions\?from=2025-01-01&to=2025-12-31$/);
+    return new Response(calendarPage({
+      '2025-03-01': 5, '2025-03-02': 6, '2025-03-03': 7, '2025-07-04': 20, '2025-08-10': 1000, '2025-08-11': 0,
+    }), { status: 200 });
+  };
+  const s = await startServer({ github });
+  t.after(s.close);
+  const body = await (await fetch(`${s.base}/api/v1/wrapped/octocat?year=2025`)).json();
+  assert.equal(body.meta.calendarSource, 'profile');
+  assert.equal(body.summary.totalContributions, 1038);
+  assert.equal(body.calendar.busiestDay.date, '2025-08-10');
+  assert.equal(body.privateWork.contributions, 1000);
+  assert.equal(body.privateWork.reason, 'public_lookup');
+});
+
+test('public lookup: API calendar is kept when the profile page is unavailable or not higher', async (t) => {
+  const s = await startServer(); // page fetch fails with 503
+  t.after(s.close);
+  const body = await (await fetch(`${s.base}/api/v1/wrapped/octocat?year=2025`)).json();
+  assert.equal(body.meta.calendarSource, 'api');
+  assert.equal(body.summary.totalContributions, 38);
 });

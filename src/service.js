@@ -15,17 +15,21 @@ const tokenKey = (token) => crypto.createHash('sha256').update(token).digest('he
  *  - public: any username, using the server's token (public activity only)
  *  - authenticated: the caller's own GitHub token, so private contributions can be included
  */
-function createWrappedService({ client, serverToken, cache = createCache(), now = () => new Date(), logger = console }) {
-  async function load(cacheKey, login, token, year) {
+function createWrappedService({
+  client, serverToken, cache = createCache(), now = () => new Date(), logger = console, pageFetch = globalThis.fetch,
+}) {
+  async function load(cacheKey, login, token, year, { publicCalendar = false } = {}) {
     const range = yearRange(year, now());
-    const raw = await cache.wrap(cacheKey, () => fetchWrappedData(client, { login, token, range, logger }));
+    const raw = await cache.wrap(cacheKey, () => fetchWrappedData(client, { login, token, range, logger, publicCalendar, pageFetch }));
     return { raw, range };
   }
 
   async function getPublic(username, { year, timeZone = null }) {
     let loaded;
     try {
-      loaded = await load(`public:${username.toLowerCase()}:${year}`, username, serverToken, year);
+      // Public lookups also read the profile calendar, which counts shared private work that
+      // the API hides from the server's token.
+      loaded = await load(`public:${username.toLowerCase()}:${year}`, username, serverToken, year, { publicCalendar: true });
     } catch (err) {
       if (err.code === 'bad_credentials') {
         logger.error('The server GITHUB_ACCESS_TOKEN was rejected by GitHub. Rotate it.');

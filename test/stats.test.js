@@ -132,7 +132,9 @@ test('yearRange clamps the current year to now', () => {
   assert.equal(r.from, '2026-01-01T00:00:00.000Z');
   assert.equal(r.to, now.toISOString());
   assert.equal(r.toDate, '2026-12-01');
+  assert.equal(r.lastCalendarDate, '2026-12-02', 'one extra day for time zones ahead of UTC');
   assert.equal(r.isCurrentYear, true);
+  assert.equal(yearRange(2025, now).lastCalendarDate, '2025-12-31');
   assert.equal(yearRange(2025, now).to, '2025-12-31T23:59:59.000Z');
 });
 
@@ -172,4 +174,24 @@ test('privateWork: hidden private contributions get a slide and the right explan
   const none = build('public', null);
   assert.equal(none.privateWork.reason, null);
   assert.ok(!none.slides.some((sl) => sl.id === 'private-work'));
+});
+
+test('parseContributionCalendar reads GitHub tooltips in any attribute order', () => {
+  const { parseContributionCalendar, toContributionCalendar } = require('../src/github/publicCalendar');
+  const html = `
+    <td tabindex="0" data-date="2026-04-13" id="contribution-day-component-1-15" data-level="2"></td>
+    <td id="contribution-day-component-0-15" data-date="2026-04-12"></td>
+    <td data-date="2026-04-14" id="x-3"></td>
+    <tool-tip id="t1" for="contribution-day-component-1-15" class="sr-only">15 contributions on April 13th.</tool-tip>
+    <tool-tip id="t2" for="contribution-day-component-0-15" class="sr-only">No contributions on April 12th.</tool-tip>
+    <tool-tip id="t3" for="x-3" class="sr-only">1,204 contributions on April 14th.</tool-tip>`;
+  const cal = parseContributionCalendar(html);
+  assert.deepEqual(cal.days, [
+    { date: '2026-04-12', count: 0 }, { date: '2026-04-13', count: 15 }, { date: '2026-04-14', count: 1204 },
+  ]);
+  assert.equal(cal.total, 1219);
+  const gql = toContributionCalendar(cal.days);
+  assert.equal(gql.weeks.length, 1); // Apr 12 2026 is a Sunday
+  assert.equal(gql.weeks[0].contributionDays[1].weekday, 1);
+  assert.throws(() => parseContributionCalendar('<html>changed layout</html>'), /No contribution days/);
 });

@@ -47,11 +47,15 @@ function yearRange(year, now = new Date()) {
   const from = new Date(Date.UTC(year, 0, 1));
   const end = new Date(Date.UTC(year, 11, 31, 23, 59, 59));
   const to = end > now ? now : end;
+  // Calendar days are dated in the user's own time zone, so for time zones ahead of UTC "today"
+  // can already be tomorrow's UTC date. Allow one extra day (never past Dec 31).
+  const lastDay = new Date(Math.min(to.getTime() + 86_400_000, end.getTime()));
   return {
     from: from.toISOString(),
     to: to.toISOString(),
     fromDate: from.toISOString().slice(0, 10),
     toDate: to.toISOString().slice(0, 10),
+    lastCalendarDate: lastDay.toISOString().slice(0, 10),
     isCurrentYear: year === now.getUTCFullYear(),
   };
 }
