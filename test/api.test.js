@@ -93,6 +93,9 @@ test('public wrapped: success, username sent as a GraphQL variable, cached', asy
   const res = await fetch(`${s.base}/api/v1/wrapped/octocat?year=2025`);
   assert.equal(res.status, 200);
   assert.match(res.headers.get('cache-control'), /s-maxage=86400/);
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  assert.match(res.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   const body = await res.json();
   assert.equal(body.meta.username, 'octocat');
   assert.equal(body.meta.mode, 'public');
@@ -232,6 +235,7 @@ test('OAuth: standard vs private access, redirect allowlist, state cookie enforc
   const standard = await start();
   assert.equal(standard.location.origin + standard.location.pathname, 'https://github.com/login/oauth/authorize');
   assert.equal(standard.location.searchParams.get('scope'), 'read:user');
+  assert.equal(standard.location.searchParams.get('prompt'), 'select_account', 'always let the user pick the GitHub account');
 
   const priv = await start('?private=1');
   assert.equal(priv.location.searchParams.get('scope'), 'read:user repo');

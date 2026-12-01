@@ -75,6 +75,9 @@ function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, lo
       redirect_uri: oauth.callbackUrl,
       scope: wantsPrivate ? oauth.privateScopes : oauth.scopes,
       state,
+      // Always show GitHub's account picker. Without it, GitHub silently reuses whoever is
+      // logged in to github.com in this browser, so there's no way to pick another account.
+      prompt: 'select_account',
     }).toString();
     res.redirect(302, url.toString());
   });

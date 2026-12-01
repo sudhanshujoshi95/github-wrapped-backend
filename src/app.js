@@ -16,6 +16,12 @@ function createApp({ config, service, fetchImpl = globalThis.fetch, logger = con
   app.use(cors({ origin: config.corsOrigin }));
   app.use((req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');
+    // Never leak URLs (e.g. the OAuth callback's ?code=) to other sites via Referer.
+    res.set('Referrer-Policy', 'no-referrer');
+    // This is a JSON API: nothing should frame it.
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+    if (config.secureCookies) res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     next();
   });
 
