@@ -54,7 +54,10 @@ function analyzeCommitClock(sample, { timeZone = null } = {}) {
   const topBucket = timeOfDay.reduce((best, b) => (b.count > best.count ? b : best));
   const topWeekday = weekdays.reduce((best, v, i) => (v > weekdays[best] ? i : best), 0);
 
-  const headlines = commits.map((c) => c.messageHeadline || '');
+  // Auto-generated merge messages ("Merge pull request #12 from org/branch") would make the
+  // org name everyone's favourite word, so word stats only use commits people actually wrote.
+  const MERGE = /^Merge (pull request|branch|remote-tracking branch|tag)\b/i;
+  const headlines = commits.map((c) => c.messageHeadline || '').filter((h) => !MERGE.test(h));
   const words = headlines.flatMap((h) => h.toLowerCase().match(/[a-z][a-z'-]{2,}/g) || [])
     .filter((w) => !STOPWORDS.has(w));
 
@@ -70,7 +73,7 @@ function analyzeCommitClock(sample, { timeZone = null } = {}) {
     dominantTimeOfDay: topBucket,
     persona: BUCKETS.find((b) => b.id === topBucket.id).persona,
     messages: {
-      averageLength: Math.round(headlines.reduce((sum, h) => sum + h.length, 0) / headlines.length),
+      averageLength: headlines.length ? Math.round(headlines.reduce((sum, h) => sum + h.length, 0) / headlines.length) : 0,
       fixCommits: headlines.filter((h) => /\bfix(e[sd]|ing)?\b/i.test(h)).length,
       topWords: tally(words, (w) => w).slice(0, 5).map(({ key, count }) => ({ word: key, count })),
     },

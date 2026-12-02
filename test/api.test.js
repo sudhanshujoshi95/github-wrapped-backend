@@ -427,3 +427,55 @@ test('config: GITHUB_SIGN_IN switches between the two apps', () => {
   assert.throws(() => loadConfig({ GITHUB_ACCESS_TOKEN: 'x', GITHUB_SIGN_IN: 'github-app' }), /credentials are not set/);
   assert.throws(() => loadConfig({ GITHUB_ACCESS_TOKEN: 'x', GITHUB_APP_CLIENT_ID: 'Iv1' }), /partially configured/);
 });
+
+test('signed in: private org repos hidden by the contribution graph are read directly', async (t) => {
+  const github = fakeGitHub();
+  const inner = github.fetchImpl;
+  const ops = [];
+  github.fetchImpl = async (url, init) => {
+    const body = init?.body ? JSON.parse(init.body) : null;
+    const op = body && /query (\w+)/.exec(body.query)?.[1];
+    if (op) ops.push(op);
+    if (op === 'RepoHistory') {
+      assert.equal(body.variables.owner0, 'acme');
+      assert.equal(body.variables.name0, 'secret-app');
+      return json({ data: { r0: {
+        name: 'secret-app', nameWithOwner: 'acme/secret-app', url: 'u', isPrivate: true, stargazerCount: 0, owner: { login: 'acme' },
+        primaryLanguage: { name: 'C++', color: '#f34b7d' },
+        languages: { totalSize: 100, edges: [{ size: 100, node: { name: 'C++', color: '#f34b7d' } }] },
+        defaultBranchRef: { target: { history: { totalCount: 500 } } },
+      } } });
+    }
+    const res = await inner(url, init);
+    if (op === 'Profile') {
+      const data = await res.clone().json();
+      data.data.user.contributionsCollection.restrictedContributionsCount = 900; // graph hides the org work
+      return json(data);
+    }
+    if (op === 'PullRequestSearch') {
+      const data = await res.clone().json();
+      const pr = { title: 'Org PR', url: 'p', state: 'MERGED', merged: true, createdAt: '2025-05-01T00:00:00Z', mergedAt: '2025-05-01T01:00:00Z',
+        additions: 1, deletions: 1, changedFiles: 1, repository: { nameWithOwner: 'acme/secret-app', isPrivate: true, owner: { login: 'acme' } } };
+      data.data.search.nodes.push(pr, { ...pr, url: 'p2' });
+      return json(data);
+    }
+    return res;
+  };
+  const s = await startServer({ github });
+  t.after(s.close);
+
+  const me = await (await fetch(`${s.base}/api/v1/me/wrapped?year=2025`, { headers: { Authorization: 'Bearer user-token' } })).json();
+  assert.ok(ops.includes('RepoHistory'), 'private repos from PRs are read directly');
+  assert.equal(me.repositories.top[0].nameWithOwner, 'acme/secret-app');
+  assert.equal(me.repositories.top[0].commits, 500);
+  assert.equal(me.languages.favourite.name, 'C++');
+  assert.equal(me.summary.commits, 540);
+  assert.equal(me.privateWork.reason, 'reconstructed');
+  assert.equal(me.privateWork.detailsHidden, false);
+  assert.equal(ops.filter((o) => o === 'CommitSample').length, 2, 'commit clock re-sampled from the real top repos');
+
+  // Public lookups never read private repos (the server token can't, and shouldn't).
+  ops.length = 0;
+  await fetch(`${s.base}/api/v1/wrapped/octocat?year=2025`);
+  assert.ok(!ops.includes('RepoHistory'));
+});

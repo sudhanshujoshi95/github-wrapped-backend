@@ -11,6 +11,7 @@ const {
   ISSUE_SEARCH_QUERY,
   STARS_QUERY,
   buildCommitSampleQuery,
+  buildRepoHistoryQuery,
 } = require('./queries');
 
 // Caps keep a heavy account well under 10s. Totals (PR/issue counts) are always exact; only the
@@ -18,6 +19,7 @@ const {
 const MAX_STAR_PAGES = 3; // up to 300 stars counted
 const SAMPLE_REPOS = 4;
 const SAMPLE_COMMITS_PER_REPO = 100;
+const DISCOVER_REPOS = 8; // private repos read directly when the contribution graph hides them
 
 /** Errors that mean "stop everything"; anything else in an optional section is swallowed. */
 const isFatal = (err) => err?.code === 'bad_credentials' || err?.code === 'github_rate_limited';
@@ -95,9 +97,13 @@ async function fetchCommitSample(client, { login, token, range }) {
   const repos = [...user.contributionsCollection.commitContributionsByRepository]
     .sort((a, b) => b.contributions.totalCount - a.contributions.totalCount)
     .map((c) => c.repository.nameWithOwner);
-  if (!repos.length) return [];
+  return sampleCommits(client, { authorId: user.id, repos, token, range });
+}
 
-  const variables = { authorId: user.id, since: range.from, until: range.to };
+/** Up to 100 of the user's default-branch commits from each repo, for the commit clock. */
+async function sampleCommits(client, { authorId, repos, token, range }) {
+  if (!repos.length) return [];
+  const variables = { authorId, since: range.from, until: range.to };
   repos.forEach((nameWithOwner, i) => {
     const [owner, name] = nameWithOwner.split('/');
     variables[`owner${i}`] = owner;
@@ -115,6 +121,48 @@ async function fetchCommitSample(client, { login, token, range }) {
     nameWithOwner,
     commits: data[`r${i}`]?.defaultBranchRef?.target?.history?.nodes ?? [],
   }));
+}
+
+/**
+ * GitHub's contribution graph can hide a user's private work entirely, even from their own
+ * token: it reports it only as anonymous "restricted" contributions with no repositories.
+ * (Seen with organisation repos the user is an admin of and can read.) The PR search still
+ * finds that work, so take the private repos from the user's PRs and read them directly:
+ * default-branch commits by the user in the window, plus languages and metadata.
+ * Returns entries shaped like commitContributionsByRepository items.
+ */
+async function discoverPrivateRepos(client, { user, activity, token, range }) {
+  const known = new Set(user.contributionsCollection.commitContributionsByRepository
+    .map((c) => c.repository.nameWithOwner.toLowerCase()));
+  const prCounts = new Map();
+  for (const pr of activity?.pullRequests.nodes ?? []) {
+    const name = pr?.repository?.nameWithOwner;
+    if (!name || !pr.repository.isPrivate || known.has(name.toLowerCase())) continue;
+    prCounts.set(name, (prCounts.get(name) ?? 0) + 1);
+  }
+  const candidates = [...prCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, DISCOVER_REPOS).map(([name]) => name);
+  if (!candidates.length) return [];
+
+  const variables = { authorId: user.id, since: range.from, until: range.to };
+  candidates.forEach((nameWithOwner, i) => {
+    const [owner, name] = nameWithOwner.split('/');
+    variables[`owner${i}`] = owner;
+    variables[`name${i}`] = name;
+  });
+  const data = await client.graphql(buildRepoHistoryQuery(candidates.length), variables, token, { timeout: 15_000 });
+
+  return candidates
+    .map((_, i) => data[`r${i}`])
+    .filter(Boolean)
+    .map((repo) => {
+      const { defaultBranchRef, ...details } = repo;
+      return {
+        contributions: { totalCount: defaultBranchRef?.target?.history?.totalCount ?? 0 },
+        repository: details,
+        discovered: true,
+      };
+    })
+    .filter((entry) => entry.contributions.totalCount > 0);
 }
 
 /**
@@ -142,6 +190,7 @@ function reconcileWithProfileCalendar(cc, profileCalendar, range) {
  */
 async function fetchWrappedData(client, {
   login, token, range, logger = console, publicCalendar = false, pageFetch = globalThis.fetch,
+  discoverPrivate = false,
 }) {
   const vars = { login, from: range.from, to: range.to };
   const notFound = () => new GitHubError(404, 'user_not_found', 'No GitHub user with that username.');
@@ -166,7 +215,25 @@ async function fetchWrappedData(client, {
     },
   };
   const calendarSource = reconcileWithProfileCalendar(user.contributionsCollection, profileCalendar, range);
-  return { user, activity, stars, commitSample, calendarSource };
+
+  // Signed-in users only: recover private work the contribution graph hides (see above).
+  let discovered = [];
+  let sample = commitSample;
+  if (discoverPrivate && user.contributionsCollection.restrictedContributionsCount > 0) {
+    discovered = (await optional(discoverPrivateRepos(client, { user, activity, token, range }), logger, 'privateRepos')) ?? [];
+    if (discovered.length) {
+      const cc = user.contributionsCollection;
+      cc.commitContributionsByRepository = [...cc.commitContributionsByRepository, ...discovered];
+      // Re-sample the commit clock from the real top repositories.
+      const top = [...cc.commitContributionsByRepository]
+        .sort((a, b) => b.contributions.totalCount - a.contributions.totalCount)
+        .slice(0, SAMPLE_REPOS)
+        .map((c) => c.repository.nameWithOwner);
+      sample = (await optional(sampleCommits(client, { authorId: user.id, repos: top, token, range }), logger, 'commitSample')) ?? commitSample;
+    }
+  }
+
+  return { user, activity, stars, commitSample: sample, calendarSource, discoveredRepositories: discovered.length };
 }
 
 module.exports = { fetchWrappedData };

@@ -81,6 +81,14 @@ test('commit clock: uses the author offset by default, or converts to a requeste
   assert.equal(c.persona, 'Evening Hacker');
   assert.equal(c.messages.fixCommits, 2);
   assert.equal(c.messages.topWords[0].word, 'parser');
+  const withMerges = analyzeCommitClock([{ nameWithOwner: 'acme/app', commits: [
+    ...Array.from({ length: 5 }, () => ({ authoredDate: '2025-03-01T10:00:00Z', messageHeadline: 'Merge pull request #1 from acme/feature-branch' })),
+    { authoredDate: '2025-03-01T10:00:00Z', messageHeadline: 'Improve checkout flow' },
+  ] }]);
+  assert.deepEqual(withMerges.messages.topWords.map((w) => w.word), ['checkout', 'flow', 'improve'], 'merge commits are left out of word stats');
+  const onlyMerges = analyzeCommitClock([{ nameWithOwner: 'acme/app', commits: [{ authoredDate: '2025-03-01T10:00:00Z', messageHeadline: 'Merge branch main' }] }]);
+  assert.equal(onlyMerges.messages.averageLength, 0);
+  assert.equal(withMerges.commitsAnalyzed, 6, 'but still count for the clock');
   assert.equal(analyzeCommitClock(null), null);
   assert.equal(analyzeCommitClock([{ nameWithOwner: 'a/b', commits: [] }]), null);
 });
@@ -174,7 +182,7 @@ test('privateWork: hidden private contributions get a slide and the right explan
   const build = (mode, access) => buildWrapped(raw, { year: 2025, range: yearRange(2025, now), mode, access, now });
 
   const pub = build('public', null);
-  assert.deepEqual(pub.privateWork, { contributions: 30, share: 0.789, detailsHidden: true, reason: 'public_lookup' });
+  assert.deepEqual(pub.privateWork, { contributions: 30, share: 0.789, detailsHidden: true, recoveredRepositories: 0, reason: 'public_lookup' });
   assert.equal(pub.slides[1].id, 'private-work');
   assert.equal(pub.slides[1].value, 30);
 

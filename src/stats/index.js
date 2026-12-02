@@ -43,11 +43,12 @@ function buildProfile(user) {
  * the viewer cannot access": they are in the calendar totals, but not in the per-repository,
  * language, PR or commit details.
  */
-function analyzePrivateWork(cc, calendar, { mode, access }) {
+function analyzePrivateWork(cc, calendar, { mode, access, recovered = 0 }) {
   const contributions = cc.restrictedContributionsCount ?? 0;
   let reason = null;
   if (contributions > 0) {
-    if (mode === 'public') reason = 'public_lookup';
+    if (recovered > 0) reason = 'reconstructed';
+    else if (mode === 'public') reason = 'public_lookup';
     else if (access?.type === 'github-app') reason = 'app_not_installed';
     else if (access?.privateRepoAccess === false) reason = 'needs_private_access';
     else if (access?.privateRepoAccess === true) reason = 'organization_restricted';
@@ -56,7 +57,9 @@ function analyzePrivateWork(cc, calendar, { mode, access }) {
   return {
     contributions,
     share: ratio(contributions, calendar.totalContributions),
-    detailsHidden: contributions > 0,
+    // Reconstructed = the private repos were read directly, so their details are included.
+    detailsHidden: contributions > 0 && recovered === 0,
+    recoveredRepositories: recovered,
     reason,
   };
 }
@@ -82,7 +85,9 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, access = null, 
   // counters report those only as anonymous "restricted" contributions).
   const summary = {
     totalContributions: calendar.totalContributions,
-    commits: cc.totalCommitContributions,
+    // Plus default-branch commits read directly from private repos the graph hides.
+    commits: cc.totalCommitContributions + (cc.commitContributionsByRepository ?? [])
+      .filter((c) => c.discovered).reduce((sum, c) => sum + c.contributions.totalCount, 0),
     pullRequests: pullRequests?.opened ?? cc.totalPullRequestContributions,
     issues: issues?.opened ?? cc.totalIssueContributions,
     reviews: cc.totalPullRequestReviewContributions,
@@ -96,7 +101,7 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, access = null, 
   const reviews = analyzeReviews(cc);
   const commitClock = analyzeCommitClock(raw.commitSample, { timeZone });
   const stars = analyzeStars(raw.stars);
-  const privateWork = analyzePrivateWork(cc, calendar, { mode, access });
+  const privateWork = analyzePrivateWork(cc, calendar, { mode, access, recovered: raw.discoveredRepositories ?? 0 });
 
   const wrapped = {
     meta: {
@@ -136,7 +141,9 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, access = null, 
   else if (commitClock) notes.push('Commit clock is sampled from default-branch commits in your top repositories.');
   if (stars && !stars.complete) notes.push('Stars given is a lower bound; you starred more than we paged through.');
   const hidden = privateWork.contributions.toLocaleString('en-US');
-  if (privateWork.reason === 'public_lookup') {
+  if (privateWork.reason === 'reconstructed') {
+    notes.push(`GitHub's contribution graph only reports your private work as an anonymous count, so ${privateWork.recoveredRepositories} private ${privateWork.recoveredRepositories === 1 ? 'repository was' : 'repositories were'} read directly (your default-branch commits).`);
+  } else if (privateWork.reason === 'public_lookup') {
     notes.push(`${hidden} private contributions are counted in the totals but not shown in detail. Sign in to see more.`);
   } else if (privateWork.reason === 'needs_private_access') {
     notes.push(`${hidden} private contributions are counted in your totals. Sign in with private repository access to include their details.`);

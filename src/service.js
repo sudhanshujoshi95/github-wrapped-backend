@@ -18,9 +18,9 @@ const tokenKey = (token) => crypto.createHash('sha256').update(token).digest('he
 function createWrappedService({
   client, serverToken, cache = createCache(), now = () => new Date(), logger = console, pageFetch = globalThis.fetch,
 }) {
-  async function load(cacheKey, login, token, year, { publicCalendar = false } = {}) {
+  async function load(cacheKey, login, token, year, { publicCalendar = false, discoverPrivate = false } = {}) {
     const range = yearRange(year, now());
-    const raw = await cache.wrap(cacheKey, () => fetchWrappedData(client, { login, token, range, logger, publicCalendar, pageFetch }));
+    const raw = await cache.wrap(cacheKey, () => fetchWrappedData(client, { login, token, range, logger, publicCalendar, pageFetch, discoverPrivate }));
     return { raw, range };
   }
 
@@ -54,7 +54,8 @@ function createWrappedService({
     }
     const login = viewer.data.viewer.login;
     const access = await describeAccess(userToken, viewer.scopes, key);
-    const loaded = await load(`viewer:${key}:${year}`, login, userToken, year);
+    // Signed in: the token can read the user's private repos, so recover hidden private work.
+    const loaded = await load(`viewer:${key}:${year}`, login, userToken, year, { discoverPrivate: true });
     const wrapped = buildWrapped(loaded.raw, {
       year, range: loaded.range, timeZone, mode: 'authenticated', access, now: now(),
     });
@@ -68,8 +69,11 @@ function createWrappedService({
    *    and organisations where the app is installed, so list those installations.
    */
   async function describeAccess(userToken, scopes, key) {
-    if (scopes) return { type: 'oauth-app', scopes, privateRepoAccess: scopes.includes('repo') };
-    if (!userToken.startsWith('ghu_')) return { type: 'unknown', scopes: null, privateRepoAccess: null };
+    // GitHub App user tokens (ghu_…) send an empty X-OAuth-Scopes header, so check the type first.
+    if (!userToken.startsWith('ghu_')) {
+      if (scopes) return { type: 'oauth-app', scopes, privateRepoAccess: scopes.includes('repo') };
+      return { type: 'unknown', scopes: null, privateRepoAccess: null };
+    }
     let installations = null;
     try {
       const data = await cache.wrap(`installations:${key}`, () => client.rest('/user/installations?per_page=100', userToken));

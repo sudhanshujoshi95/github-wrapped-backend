@@ -194,6 +194,42 @@ function buildCommitSampleQuery(repoCount, perRepo) {
   }`;
 }
 
+/**
+ * Reads repositories directly: the user's commits on the default branch in the window, plus the
+ * repo details the stats need. Used for private (often organisation) repos that GitHub's
+ * contribution graph only reports as anonymous "restricted" contributions.
+ */
+function buildRepoHistoryQuery(repoCount) {
+  const varDefs = [];
+  const fields = [];
+  for (let i = 0; i < repoCount; i += 1) {
+    varDefs.push(`$owner${i}: String!, $name${i}: String!`);
+    fields.push(`
+      r${i}: repository(owner: $owner${i}, name: $name${i}) {
+        name
+        nameWithOwner
+        url
+        isPrivate
+        stargazerCount
+        owner { login }
+        primaryLanguage { name color }
+        languages(first: 6, orderBy: { field: SIZE, direction: DESC }) {
+          totalSize
+          edges { size node { name color } }
+        }
+        defaultBranchRef {
+          target {
+            ... on Commit {
+              history(author: { id: $authorId }, since: $since, until: $until) { totalCount }
+            }
+          }
+        }
+      }`);
+  }
+  return `query RepoHistory($authorId: ID!, $since: GitTimestamp!, $until: GitTimestamp!, ${varDefs.join(', ')}) {${fields.join('')}
+  }`;
+}
+
 module.exports = {
   VIEWER_QUERY,
   PROFILE_QUERY,
@@ -204,4 +240,5 @@ module.exports = {
   ISSUE_SEARCH_QUERY,
   STARS_QUERY,
   buildCommitSampleQuery,
+  buildRepoHistoryQuery,
 };
