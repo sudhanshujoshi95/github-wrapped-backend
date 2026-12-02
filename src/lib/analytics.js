@@ -13,7 +13,10 @@ const crypto = require('node:crypto');
 
 const KEY = 'gw'; // key prefix
 const SHARE_CHANNELS = ['system', 'download', 'copy', 'x', 'whatsapp', 'linkedin'];
-const SHARE_THEMES = ['receipt', 'midnight', 'sunny', 'coral', 'mint'];
+const SHARE_THEMES = [
+  'github-dark', 'github-dimmed', 'github-light', 'github-blue', 'github-halloween', // GitHub-style cards
+  'receipt', 'midnight', 'sunny', 'coral', 'mint', // poster cards
+];
 const SHARE_FORMATS = ['story', 'post'];
 
 function createAnalytics({ url, token, salt = '', fetchImpl = globalThis.fetch, logger = console, now = () => new Date() } = {}) {

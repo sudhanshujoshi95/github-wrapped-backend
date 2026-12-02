@@ -529,9 +529,10 @@ test('analytics: views and shares are counted, unique people by hashed login onl
   await post({ type: 'wrapped', login: 'torvalds', year: 2025, mode: 'public' });
   await post({ type: 'share', login: 'octocat', channel: 'system', theme: 'midnight', format: 'story' });
   await post({ type: 'share', login: 'octocat', channel: 'download', theme: 'receipt', format: 'post' });
+  assert.equal((await post({ type: 'share', login: 'octocat', channel: 'x', theme: 'github-dark', format: 'story' })).status, 204);
 
   const pub = await (await fetch(`${base}/api/v1/stats`)).json();
-  assert.deepEqual(pub, { available: true, wrapped: 3, developers: 2, shares: 2 });
+  assert.deepEqual(pub, { available: true, wrapped: 3, developers: 2, shares: 3 });
 
   const stored = [...redis.sets.get('gw:profiles')];
   assert.equal(stored.length, 2);
@@ -542,7 +543,8 @@ test('analytics: views and shares are counted, unique people by hashed login onl
   assert.equal(report.wrapped.uniqueSignedInUsers, 1);
   assert.equal(report.shares.uniqueSharers, 1);
   assert.equal(report.shares.shareRate, 50);
-  assert.deepEqual(report.shares.byChannel, { system: 1, download: 1 });
+  assert.equal(report.shares.byTheme['github-dark'], 1);
+  assert.deepEqual(report.shares.byChannel, { system: 1, download: 1, x: 1 });
   assert.equal(report.wrapped.byYear[2025].developers, 2);
 });
 
