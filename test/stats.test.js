@@ -183,6 +183,9 @@ test('privateWork: hidden private contributions get a slide and the right explan
   assert.equal(org.privateWork.reason, 'organization_restricted');
   assert.ok(org.meta.notes.some((n) => n.includes("haven't approved this app")));
   assert.equal(build('authenticated', { scopes: null, privateRepoAccess: null }).privateWork.reason, 'unknown');
+  const app = build('authenticated', { type: 'github-app', scopes: null, privateRepoAccess: true, installations: [] });
+  assert.equal(app.privateWork.reason, 'app_not_installed');
+  assert.ok(app.meta.notes.some((n) => n.includes('Install the app')));
 
   raw.user.contributionsCollection.restrictedContributionsCount = 0;
   const none = build('public', null);

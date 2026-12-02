@@ -18,34 +18,7 @@ function loadConfig(env = process.env) {
     );
   }
 
-  let oauth = null;
-  if (env.GITHUB_CLIENT_ID || env.GITHUB_CLIENT_SECRET) {
-    const missing = ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'GITHUB_OAUTH_CALLBACK_URL', 'OAUTH_SUCCESS_REDIRECT_URL']
-      .filter((name) => !env[name]);
-    if (missing.length) {
-      throw new Error(`GitHub OAuth is partially configured. Missing: ${missing.join(', ')}`);
-    }
-    let redirectUrls;
-    try {
-      redirectUrls = env.OAUTH_SUCCESS_REDIRECT_URL.split(',').map((u) => u.trim()).filter(Boolean)
-        .map((u) => new URL(u).href);
-    } catch {
-      throw new Error('OAUTH_SUCCESS_REDIRECT_URL must be one or more absolute URLs, comma-separated.');
-    }
-    oauth = {
-      clientId: env.GITHUB_CLIENT_ID,
-      clientSecret: env.GITHUB_CLIENT_SECRET,
-      callbackUrl: env.GITHUB_OAUTH_CALLBACK_URL,
-      // Where the browser may be sent back to after sign-in. The first one is the default;
-      // the frontend can pick another from this list (e.g. localhost while developing).
-      redirectUrls,
-      // Standard sign-in: profile + contribution counts (private work shows up as totals).
-      scopes: env.GITHUB_OAUTH_SCOPES || 'read:user',
-      // Opt-in sign-in that also reads private repository details. GitHub OAuth Apps have no
-      // read-only private-repo scope, so this asks for `repo` (read & write).
-      privateScopes: env.GITHUB_OAUTH_PRIVATE_SCOPES || 'read:user repo',
-    };
-  }
+  const oauth = loadSignIn(env);
 
   const corsOrigins = (env.CORS_ORIGINS || '*').trim();
 
@@ -64,6 +37,77 @@ function loadConfig(env = process.env) {
     },
     trustProxy: Boolean(env.VERCEL) || env.TRUST_PROXY === 'true',
     secureCookies: env.NODE_ENV === 'production' || Boolean(env.VERCEL),
+  };
+}
+
+/**
+ * "Sign in with GitHub" settings. Two kinds of GitHub app are supported; when both are
+ * configured the GitHub App wins unless GITHUB_SIGN_IN=oauth-app.
+ *
+ *  - GitHub App (recommended): read-only permissions chosen in the app's settings, user tokens
+ *    that expire after 8 hours, and private repos only where the user/org installed the app.
+ *    GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET, GITHUB_APP_SLUG
+ *  - OAuth App (legacy): scopes per sign-in; private repo details need `repo` (read & write).
+ *    GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
+ *
+ * Both need GITHUB_OAUTH_CALLBACK_URL and OAUTH_SUCCESS_REDIRECT_URL.
+ */
+function loadSignIn(env) {
+  const appVars = ['GITHUB_APP_CLIENT_ID', 'GITHUB_APP_CLIENT_SECRET', 'GITHUB_APP_SLUG'];
+  const oauthVars = ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET'];
+  const shared = ['GITHUB_OAUTH_CALLBACK_URL', 'OAUTH_SUCCESS_REDIRECT_URL'];
+  const anySet = (names) => names.some((n) => env[n]);
+  const requireAll = (names, label) => {
+    const missing = names.filter((n) => !env[n]);
+    if (missing.length) throw new Error(`${label} is partially configured. Missing: ${missing.join(', ')}`);
+  };
+
+  const forced = env.GITHUB_SIGN_IN;
+  if (forced && !['github-app', 'oauth-app'].includes(forced)) {
+    throw new Error('GITHUB_SIGN_IN must be "github-app" or "oauth-app".');
+  }
+  if (anySet(appVars)) requireAll([...appVars, ...shared], 'GitHub App sign-in');
+  if (anySet(oauthVars)) requireAll([...oauthVars, ...shared], 'GitHub OAuth');
+
+  let type = null;
+  if (forced === 'oauth-app' || (!forced && !anySet(appVars))) type = anySet(oauthVars) ? 'oauth-app' : null;
+  else if (anySet(appVars)) type = 'github-app';
+  if (forced && !type) throw new Error(`GITHUB_SIGN_IN=${forced} but that app's credentials are not set.`);
+  if (!type) return null;
+
+  let redirectUrls;
+  try {
+    redirectUrls = env.OAUTH_SUCCESS_REDIRECT_URL.split(',').map((u) => u.trim()).filter(Boolean)
+      .map((u) => new URL(u).href);
+  } catch {
+    throw new Error('OAUTH_SUCCESS_REDIRECT_URL must be one or more absolute URLs, comma-separated.');
+  }
+
+  const common = {
+    type,
+    callbackUrl: env.GITHUB_OAUTH_CALLBACK_URL,
+    // Where the browser may be sent back to after sign-in. The first one is the default;
+    // the frontend can pick another from this list (e.g. localhost while developing).
+    redirectUrls,
+  };
+  if (type === 'github-app') {
+    return {
+      ...common,
+      clientId: env.GITHUB_APP_CLIENT_ID,
+      clientSecret: env.GITHUB_APP_CLIENT_SECRET,
+      appSlug: env.GITHUB_APP_SLUG,
+      installUrl: `https://github.com/apps/${encodeURIComponent(env.GITHUB_APP_SLUG)}/installations/new`,
+    };
+  }
+  return {
+    ...common,
+    clientId: env.GITHUB_CLIENT_ID,
+    clientSecret: env.GITHUB_CLIENT_SECRET,
+    // Standard sign-in: profile + contribution counts (private work shows up as totals).
+    scopes: env.GITHUB_OAUTH_SCOPES || 'read:user',
+    // Opt-in sign-in that also reads private repository details. GitHub OAuth Apps have no
+    // read-only private-repo scope, so this asks for `repo` (read & write).
+    privateScopes: env.GITHUB_OAUTH_PRIVATE_SCOPES || 'read:user repo',
   };
 }
 

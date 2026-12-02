@@ -53,16 +53,41 @@ function createWrappedService({
       throw err;
     }
     const login = viewer.data.viewer.login;
-    const access = {
-      scopes: viewer.scopes,
-      // null = the token doesn't report scopes (e.g. a fine-grained token), so we can't tell.
-      privateRepoAccess: viewer.scopes ? viewer.scopes.includes('repo') : null,
-    };
+    const access = await describeAccess(userToken, viewer.scopes, key);
     const loaded = await load(`viewer:${key}:${year}`, login, userToken, year);
     const wrapped = buildWrapped(loaded.raw, {
       year, range: loaded.range, timeZone, mode: 'authenticated', access, now: now(),
     });
     return { wrapped, raw: loaded.raw };
+  }
+
+  /**
+   * What the signed-in token can see.
+   *  - OAuth App tokens report scopes; private repo details need `repo`.
+   *  - GitHub App user tokens (ghu_…) have no scopes; they see private repos only on accounts
+   *    and organisations where the app is installed, so list those installations.
+   */
+  async function describeAccess(userToken, scopes, key) {
+    if (scopes) return { type: 'oauth-app', scopes, privateRepoAccess: scopes.includes('repo') };
+    if (!userToken.startsWith('ghu_')) return { type: 'unknown', scopes: null, privateRepoAccess: null };
+    let installations = null;
+    try {
+      const data = await cache.wrap(`installations:${key}`, () => client.rest('/user/installations?per_page=100', userToken));
+      installations = (data.installations ?? []).map((i) => ({
+        account: i.account?.login ?? null,
+        accountType: i.account?.type ?? null,
+        repositorySelection: i.repository_selection ?? null,
+      }));
+    } catch (err) {
+      if (err.code === 'bad_credentials') throw new HttpError(401, 'invalid_token', 'Your GitHub sign-in expired. Sign in again.');
+      logger.warn(`Could not list GitHub App installations: ${err.code}`);
+    }
+    return {
+      type: 'github-app',
+      scopes: null,
+      privateRepoAccess: installations ? installations.length > 0 : null,
+      installations,
+    };
   }
 
   return { getPublic, getForViewer };

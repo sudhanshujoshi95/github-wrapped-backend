@@ -28,7 +28,13 @@ function createApp({ config, service, fetchImpl = globalThis.fetch, logger = con
   app.get('/', (req, res) => {
     res.json({
       name: 'GitHub Wrapped API',
-      features: { signIn: Boolean(config.oauth) },
+      features: {
+        signIn: Boolean(config.oauth),
+        signInType: config.oauth?.type ?? null,
+        // GitHub App only: where users add the app to their account/organisation so their
+        // private repositories can be read (read-only).
+        installUrl: config.oauth?.installUrl ?? null,
+      },
       endpoints: {
         'GET /api/v1/wrapped/:username': 'Full Wrapped for a public profile. Query: year, tz',
         'GET /api/v1/wrapped/:username/:section': `One section: ${SECTIONS.join(', ')}`,

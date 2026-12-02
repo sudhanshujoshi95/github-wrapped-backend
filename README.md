@@ -81,18 +81,38 @@ curl "localhost:3000/api/v1/wrapped/octocat?year=2025"
 
 - **Public** (`/api/v1/wrapped/:username`) uses the server's `GITHUB_ACCESS_TOKEN`. Responses can be cached by the CDN.
 - **Signed in** (`/api/v1/me/wrapped`) uses the caller's own token. The backend never stores it, and responses are `private, no-store`.
-- **Two sign-in levels.** `/auth/github` asks for `GITHUB_OAUTH_SCOPES`, which defaults to `read:user`. `/auth/github?private=1` asks for `GITHUB_OAUTH_PRIVATE_SCOPES`, which defaults to `read:user repo`. GitHub OAuth Apps have no read-only private-repo scope, so the second level is opt-in. Scopes are never taken from the request.
+- **Two sign-in levels.** `/auth/github` asks for `GITHUB_OAUTH_SCOPES`, which defaults to `read:user`. `/auth/github?private=1` (OAuth App only) asks for `GITHUB_OAUTH_PRIVATE_SCOPES`, which defaults to `read:user repo`. GitHub OAuth Apps have no read-only private-repo scope, so the second level is opt-in. Scopes are never taken from the request.
 - **Organisations** that restrict OAuth Apps, or use SAML SSO, hide their repositories until an admin approves the app or the user authorizes it for SSO.
-- **What responses report:** `meta.access` holds the token's granted scopes. `privateWork` (`contributions`, `share`, `reason`) says how much work was counted without details, and why. `reason` is one of `public_lookup`, `needs_private_access`, `organization_restricted` or `unknown`.
+- **What responses report:** `meta.access` says which kind of sign-in was used (`type`) and what it can see. `privateWork` (`contributions`, `share`, `reason`) says how much work was counted without details, and why. `reason` is one of `public_lookup`, `needs_private_access` (OAuth App without `repo`), `app_not_installed` (GitHub App not installed where that work lives), `organization_restricted` or `unknown`. With a GitHub App, `meta.access.installations` lists where it is installed.
 
 ### Setting up sign-in
 
-1. Create an OAuth App at <https://github.com/settings/developers>. Set its *Authorization callback URL* to
-   `https://<your-api>/auth/github/callback`.
-2. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `GITHUB_OAUTH_CALLBACK_URL` (the same callback URL).
-3. Set `OAUTH_SUCCESS_REDIRECT_URL` to the frontend URL(s) allowed to receive the token, comma-separated, for example
-   `https://wrapped.example/,http://localhost:5173/`. The frontend passes `?redirect=` to choose one.
-4. Add the frontend's origin to `CORS_ORIGINS`, or leave it as `*`.
+Two kinds of GitHub app are supported. If both are configured, the GitHub App is used unless
+`GITHUB_SIGN_IN=oauth-app` is set.
+
+**GitHub App (recommended).** It's read-only, user tokens expire after 8 hours, and it can only see
+the accounts and organisations where it's installed.
+
+1. Create it at <https://github.com/settings/apps/new>:
+   - **Callback URL:** `https://<your-api>/auth/github/callback`
+   - **Expire user authorization tokens:** ✅ on
+   - **Request user authorization (OAuth) during installation:** off
+   - **Setup URL:** `https://<your-api>/auth/github/installed`, with ✅ *Redirect on update*
+   - **Webhook:** uncheck *Active*
+   - **Repository permissions, all read-only:** Contents, Metadata, Pull requests, Issues
+   - **Where can this GitHub App be installed?** Any account
+2. Generate a **client secret**, then set `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`,
+   `GITHUB_OAUTH_CALLBACK_URL` and `OAUTH_SUCCESS_REDIRECT_URL`.
+3. Users sign in, then use **Install** (`/apps/<slug>/installations/new`) on their account or organisation so the
+   app can read those private repos. The backend never passes GitHub's 6-month refresh token to the browser,
+   so people simply sign in again after 8 hours.
+
+**OAuth App (legacy).** Create it at <https://github.com/settings/developers> with the same callback URL. Then set
+`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` plus the two URLs above.
+
+Both kinds: list every frontend URL allowed to receive the token in `OAUTH_SUCCESS_REDIRECT_URL`, comma-separated,
+for example `https://wrapped.example/,http://localhost:5173/`. The frontend passes `?redirect=` to pick one. Set
+`CORS_ORIGINS` to the same origins.
 
 ## How it works
 

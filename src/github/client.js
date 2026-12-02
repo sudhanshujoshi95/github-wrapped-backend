@@ -89,7 +89,28 @@ function createGitHubClient({ fetchImpl = globalThis.fetch, timeoutMs = 20_000, 
     return { data: body.data, headers: res.headers };
   }
 
-  return { graphql, graphqlWithScopes };
+  /** Minimal REST GET (JSON) for the few things GraphQL doesn't expose. */
+  async function rest(path, token, { timeout = 10_000 } = {}) {
+    let res;
+    try {
+      res = await fetchImpl(`https://api.github.com${path}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'github-wrapped-backend',
+        },
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch {
+      throw new GitHubError(502, 'github_unreachable', 'Could not reach GitHub.');
+    }
+    if (res.status === 401) throw new GitHubError(401, 'bad_credentials', 'GitHub rejected the access token.');
+    if (!res.ok) throw new GitHubError(502, 'github_error', `GitHub returned HTTP ${res.status}.`);
+    return res.json();
+  }
+
+  return { graphql, graphqlWithScopes, rest };
 }
 
 module.exports = { createGitHubClient, GITHUB_GRAPHQL_URL };

@@ -48,6 +48,7 @@ function analyzePrivateWork(cc, calendar, { mode, access }) {
   let reason = null;
   if (contributions > 0) {
     if (mode === 'public') reason = 'public_lookup';
+    else if (access?.type === 'github-app') reason = 'app_not_installed';
     else if (access?.privateRepoAccess === false) reason = 'needs_private_access';
     else if (access?.privateRepoAccess === true) reason = 'organization_restricted';
     else reason = 'unknown';
@@ -139,6 +140,8 @@ function buildWrapped(raw, { year, range, timeZone = null, mode, access = null, 
     notes.push(`${hidden} private contributions are counted in the totals but not shown in detail. Sign in to see more.`);
   } else if (privateWork.reason === 'needs_private_access') {
     notes.push(`${hidden} private contributions are counted in your totals. Sign in with private repository access to include their details.`);
+  } else if (privateWork.reason === 'app_not_installed') {
+    notes.push(`${hidden} private contributions are counted in your totals. Install the app on the account or organization that owns them to include their details.`);
   } else if (privateWork.reason === 'organization_restricted') {
     notes.push(`${hidden} private contributions are counted in your totals, but their organizations haven't approved this app, so their details stay hidden.`);
   } else if (privateWork.reason === 'unknown') {

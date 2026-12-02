@@ -21,6 +21,7 @@ const safeEqual = (a, b) => {
 };
 
 /**
+ * GitHub sign-in (web flow), for either a GitHub App or an OAuth App (see loadSignIn in config).
  * GitHub OAuth web flow. The access token is handed to the frontend in the URL fragment of an
  * allowed OAUTH_SUCCESS_REDIRECT_URL (fragments are never sent to servers); the backend stores nothing.
  * The frontend then calls /api/v1/me/wrapped with "Authorization: Bearer <token>".
@@ -47,7 +48,8 @@ function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, lo
 
   /**
    * Starts sign-in.
-   *   ?private=1      also ask for private repository details (GITHUB_OAUTH_PRIVATE_SCOPES)
+   *   ?private=1      OAuth App only: also ask for private repository details (GITHUB_OAUTH_PRIVATE_SCOPES).
+   *                   A GitHub App's permissions are fixed in its settings, so this is ignored.
    *   ?redirect=URL   where to return afterwards; must be one of OAUTH_SUCCESS_REDIRECT_URL
    * The scopes themselves are never taken from the request.
    */
@@ -70,16 +72,26 @@ function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, lo
     const state = crypto.randomBytes(16).toString('hex');
     res.set('Set-Cookie', cookie(`${state}.${redirectIndex}`, 600));
     const url = new URL('https://github.com/login/oauth/authorize');
-    url.search = new URLSearchParams({
+    const params = {
       client_id: oauth.clientId,
       redirect_uri: oauth.callbackUrl,
-      scope: wantsPrivate ? oauth.privateScopes : oauth.scopes,
       state,
       // Always show GitHub's account picker. Without it, GitHub silently reuses whoever is
       // logged in to github.com in this browser, so there's no way to pick another account.
       prompt: 'select_account',
-    }).toString();
+    };
+    if (oauth.type === 'oauth-app') params.scope = wantsPrivate ? oauth.privateScopes : oauth.scopes;
+    url.search = new URLSearchParams(params).toString();
     res.redirect(302, url.toString());
+  });
+
+  /**
+   * GitHub App "Setup URL": GitHub sends people here after they install (or change) the app on
+   * their account or organisation. Their old token predates the installation, so start a fresh
+   * sign-in; the new token can see the newly granted repositories.
+   */
+  router.get('/github/installed', (req, res) => {
+    res.redirect(302, `${req.baseUrl}/github`);
   });
 
   router.get('/github/callback', async (req, res) => {
@@ -87,6 +99,9 @@ function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, lo
     const [expected, indexPart] = (readCookie(req, STATE_COOKIE) || '').split('.');
     const redirectIndex = Number.parseInt(indexPart, 10) || 0;
     if (error) return finish(res, redirectIndex, { error: String(error) });
+    // A GitHub App set to "request user authorization during installation" lands here straight
+    // from the install screen, without a sign-in we started. Start a proper one instead.
+    if (req.query.setup_action && !expected) return res.redirect(302, `${req.baseUrl}/github`);
     if (!code || !state || !expected || !safeEqual(state, expected)) {
       return finish(res, redirectIndex, { error: 'invalid_state' });
     }
@@ -113,7 +128,12 @@ function authRouter({ oauth, secureCookies }, { fetchImpl = globalThis.fetch, lo
       logger.warn('GitHub OAuth token exchange rejected:', body.error || 'unknown');
       return finish(res, redirectIndex, { error: body.error || 'exchange_failed' });
     }
-    return finish(res, redirectIndex, { access_token: body.access_token, token_type: 'bearer', scope: body.scope || '' });
+    // GitHub App tokens expire (expires_in, usually 8h). The refresh_token it also returns is
+    // deliberately dropped: it lives 6 months and would turn a leaked browser token into a
+    // long-lived one. When the access token expires, the user simply signs in again.
+    const params = { access_token: body.access_token, token_type: 'bearer', scope: body.scope || '' };
+    if (body.expires_in) params.expires_in = String(body.expires_in);
+    return finish(res, redirectIndex, params);
   });
 
   /** Sign out: revokes the token with GitHub so it cannot be reused. */

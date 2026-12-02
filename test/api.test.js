@@ -217,13 +217,13 @@ test('OAuth: disabled without config', async (t) => {
   const off = await startServer();
   t.after(off.close);
   assert.equal((await fetch(`${off.base}/auth/github`, { redirect: 'manual' })).status, 404);
-  assert.deepEqual((await (await fetch(`${off.base}/`)).json()).features, { signIn: false });
+  assert.deepEqual((await (await fetch(`${off.base}/`)).json()).features, { signIn: false, signInType: null, installUrl: null });
 });
 
 test('OAuth: standard vs private access, redirect allowlist, state cookie enforced', async (t) => {
   const s = await startServer({ github: oauthGitHub(), env: OAUTH_ENV });
   t.after(s.close);
-  assert.deepEqual((await (await fetch(`${s.base}/`)).json()).features, { signIn: true });
+  assert.deepEqual((await (await fetch(`${s.base}/`)).json()).features, { signIn: true, signInType: 'oauth-app', installUrl: null });
 
   const start = async (query = '') => {
     const res = await fetch(`${s.base}/auth/github${query}`, { redirect: 'manual' });
@@ -280,11 +280,11 @@ test('/me reports the access level and explains hidden private work', async (t) 
   const me = async (token) => (await fetch(`${s.base}/api/v1/me/wrapped?year=2025`, { headers: { Authorization: `Bearer ${token}` } })).json();
 
   const standard = await me('standard');
-  assert.deepEqual(standard.meta.access, { scopes: ['read:user'], privateRepoAccess: false });
+  assert.deepEqual(standard.meta.access, { type: 'oauth-app', scopes: ['read:user'], privateRepoAccess: false });
   const full = await me('full');
-  assert.deepEqual(full.meta.access, { scopes: ['read:user', 'repo'], privateRepoAccess: true });
+  assert.deepEqual(full.meta.access, { type: 'oauth-app', scopes: ['read:user', 'repo'], privateRepoAccess: true });
   const unknown = await me('fine-grained');
-  assert.deepEqual(unknown.meta.access, { scopes: null, privateRepoAccess: null });
+  assert.deepEqual(unknown.meta.access, { type: 'unknown', scopes: null, privateRepoAccess: null });
 
   const pub = await (await fetch(`${s.base}/api/v1/wrapped/octocat?year=2025`)).json();
   assert.equal(pub.meta.access, null);
@@ -346,4 +346,84 @@ test('public lookup: API calendar is kept when the profile page is unavailable o
   const body = await (await fetch(`${s.base}/api/v1/wrapped/octocat?year=2025`)).json();
   assert.equal(body.meta.calendarSource, 'api');
   assert.equal(body.summary.totalContributions, 38);
+});
+
+const APP_ENV = {
+  GITHUB_APP_CLIENT_ID: 'Iv1.app',
+  GITHUB_APP_CLIENT_SECRET: 'app-secret',
+  GITHUB_APP_SLUG: 'github-wrapped',
+  GITHUB_OAUTH_CALLBACK_URL: 'https://api.example/auth/github/callback',
+  OAUTH_SUCCESS_REDIRECT_URL: 'https://app.example/',
+};
+
+test('GitHub App sign-in: no scopes, expiring token passed on, refresh token dropped', async (t) => {
+  const github = fakeGitHub();
+  const inner = github.fetchImpl;
+  let exchangeBody = null;
+  github.fetchImpl = async (url, init) => {
+    if (String(url).includes('login/oauth/access_token')) {
+      exchangeBody = JSON.parse(init.body);
+      return json({ access_token: 'ghu_short', expires_in: 28800, refresh_token: 'ghr_long', refresh_token_expires_in: 15811200, scope: '' });
+    }
+    return inner(url, init);
+  };
+  // Both apps configured: the GitHub App wins.
+  const s = await startServer({ github, env: { ...APP_ENV, GITHUB_CLIENT_ID: 'oauth', GITHUB_CLIENT_SECRET: 'x' } });
+  t.after(s.close);
+
+  const info = await (await fetch(`${s.base}/`)).json();
+  assert.deepEqual(info.features, { signIn: true, signInType: 'github-app', installUrl: 'https://github.com/apps/github-wrapped/installations/new' });
+
+  const start = await fetch(`${s.base}/auth/github?private=1`, { redirect: 'manual' });
+  const auth = new URL(start.headers.get('location'));
+  assert.equal(auth.searchParams.get('client_id'), 'Iv1.app');
+  assert.equal(auth.searchParams.get('scope'), null, 'GitHub Apps take permissions from their settings, not scopes');
+  assert.equal(auth.searchParams.get('prompt'), 'select_account');
+
+  const cookie = start.headers.get('set-cookie').split(';')[0];
+  const done = await fetch(`${s.base}/auth/github/callback?code=c&state=${auth.searchParams.get('state')}`, { redirect: 'manual', headers: { cookie } });
+  const location = done.headers.get('location');
+  assert.equal(exchangeBody.client_id, 'Iv1.app');
+  assert.match(location, /access_token=ghu_short/);
+  assert.match(location, /expires_in=28800/);
+  assert.doesNotMatch(location, /ghr_|refresh/, 'the long-lived refresh token never reaches the browser');
+});
+
+test('GitHub App: after installing, sign-in restarts so the new token sees the repos', async (t) => {
+  const s = await startServer({ env: APP_ENV });
+  t.after(s.close);
+  const installed = await fetch(`${s.base}/auth/github/installed?installation_id=1&setup_action=install`, { redirect: 'manual' });
+  assert.equal(installed.status, 302);
+  assert.equal(installed.headers.get('location'), '/auth/github');
+  // "Request user authorization during installation": GitHub hits the callback without our state.
+  const viaCallback = await fetch(`${s.base}/auth/github/callback?code=c&installation_id=1&setup_action=install`, { redirect: 'manual' });
+  assert.equal(viaCallback.headers.get('location'), '/auth/github');
+});
+
+test('GitHub App token: /me lists installations and explains hidden private work', async (t) => {
+  const github = fakeGitHub();
+  const inner = github.fetchImpl;
+  github.fetchImpl = async (url, init) => {
+    if (String(url).startsWith('https://api.github.com/user/installations')) {
+      return json({ total_count: 1, installations: [{ account: { login: 'octocat', type: 'User' }, repository_selection: 'all' }] });
+    }
+    return inner(url, init);
+  };
+  const s = await startServer({ github });
+  t.after(s.close);
+  const me = await (await fetch(`${s.base}/api/v1/me/wrapped?year=2025`, { headers: { Authorization: 'Bearer ghu_token' } })).json();
+  assert.deepEqual(me.meta.access, {
+    type: 'github-app',
+    scopes: null,
+    privateRepoAccess: true,
+    installations: [{ account: 'octocat', accountType: 'User', repositorySelection: 'all' }],
+  });
+});
+
+test('config: GITHUB_SIGN_IN switches between the two apps', () => {
+  const both = { GITHUB_ACCESS_TOKEN: 'x', ...APP_ENV, GITHUB_CLIENT_ID: 'oauth', GITHUB_CLIENT_SECRET: 'x' };
+  assert.equal(loadConfig(both).oauth.type, 'github-app');
+  assert.equal(loadConfig({ ...both, GITHUB_SIGN_IN: 'oauth-app' }).oauth.type, 'oauth-app');
+  assert.throws(() => loadConfig({ GITHUB_ACCESS_TOKEN: 'x', GITHUB_SIGN_IN: 'github-app' }), /credentials are not set/);
+  assert.throws(() => loadConfig({ GITHUB_ACCESS_TOKEN: 'x', GITHUB_APP_CLIENT_ID: 'Iv1' }), /partially configured/);
 });
