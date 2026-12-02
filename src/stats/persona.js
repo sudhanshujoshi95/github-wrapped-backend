@@ -16,7 +16,7 @@ const ARCHETYPES = {
 
 function buildPersona({ summary, calendar, languages, repositories, pullRequests, commitClock, stars }) {
   const night = commitClock?.timeOfDay.find((b) => b.id === 'night')?.share ?? 0;
-  const morning = commitClock?.timeOfDay.find((b) => b.id === 'morning')?.share ?? 0;
+  const morning = commitClock?.timeOfDay.find((b) => b.id === 'early')?.share ?? 0;
   // Only public repos owned by someone else count as open source (not your employer's private repos).
   const openSourceCommits = repositories.top
     .filter((r) => !r.isOwn && !r.isPrivate)
@@ -46,8 +46,8 @@ function buildPersona({ summary, calendar, languages, repositories, pullRequests
     `Active on ${Math.round(calendar.activeDayRatio * 100)}% of days`);
   award(calendar.weekendShare >= 0.35 && calendar.totalContributions >= 50, 'weekend-warrior', 'Weekend Warrior',
     `${Math.round(calendar.weekendShare * 100)}% of your work happened on weekends`);
-  award(night >= 0.3 && commitClock?.commitsAnalyzed >= 20, 'night-owl', 'Night Owl', 'Most at home between midnight and 6 AM');
-  award(morning >= 0.4 && commitClock?.commitsAnalyzed >= 20, 'early-bird', 'Early Bird', 'Shipping before most people wake up');
+  award(night >= 0.3 && commitClock?.commitsAnalyzed >= 20, 'night-owl', 'Night Owl', 'Most at home between 10 PM and 5 AM');
+  award(morning >= 0.3 && commitClock?.commitsAnalyzed >= 20, 'early-bird', 'Early Bird', 'Shipping between 5 and 9 AM, before most people wake up');
   award(languages.significantCount >= 5, 'polyglot', 'Polyglot', `${languages.significantCount} languages with real usage`);
   award((pullRequests?.merged ?? 0) >= 50, 'merge-machine', 'Merge Machine', `${pullRequests?.merged} pull requests merged`);
   award(summary.reviews >= 50, 'code-reviewer', 'Code Reviewer', `${summary.reviews} reviews given`);

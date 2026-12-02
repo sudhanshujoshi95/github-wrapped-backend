@@ -65,7 +65,7 @@ function buildSlides(w) {
       id: 'commit-clock',
       title: `You're ${/^[aeiou]/i.test(commitClock.persona) ? 'an' : 'a'} ${commitClock.persona}`,
       value: `${Math.round(commitClock.dominantTimeOfDay.share * 100)}%`,
-      caption: `of your commits landed in the ${commitClock.dominantTimeOfDay.label.toLowerCase()} · peak hour ${commitClock.peakHour.label}`,
+      caption: `of your commits landed ${({ early: 'in the early morning', day: 'during the day', evening: 'in the evening', night: 'late at night' })[commitClock.dominantTimeOfDay.id]} · peak hour ${commitClock.peakHour.label}`,
     },
     pullRequests && pullRequests.opened > 0 && {
       id: 'pull-requests',

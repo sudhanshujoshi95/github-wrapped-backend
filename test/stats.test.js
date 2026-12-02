@@ -78,7 +78,8 @@ test('commit clock: uses the author offset by default, or converts to a requeste
   assert.equal(c.commitsAnalyzed, 3);
   assert.equal(c.peakHour.hour, 23);
   assert.equal(c.peakHour.label, '11 PM');
-  assert.equal(c.persona, 'Evening Hacker');
+  assert.equal(c.persona, 'Night Owl', '11 PM counts as late night');
+  assert.equal(c.dominantTimeOfDay.id, 'night');
   assert.equal(c.messages.fixCommits, 2);
   assert.equal(c.messages.topWords[0].word, 'parser');
   const withMerges = analyzeCommitClock([{ nameWithOwner: 'acme/app', commits: [
@@ -219,4 +220,29 @@ test('parseContributionCalendar reads GitHub tooltips in any attribute order', (
   assert.equal(gql.weeks.length, 1); // Apr 12 2026 is a Sunday
   assert.equal(gql.weeks[0].contributionDays[1].weekday, 1);
   assert.throws(() => parseContributionCalendar('<html>changed layout</html>'), /No contribution days/);
+});
+
+test('commit clock: persona, % line and highlighted hour always agree', () => {
+  const at = (h, n) => Array.from({ length: n }, () => ({ authoredDate: `2025-03-03T${String(h).padStart(2, '0')}:30:00+05:30`, messageHeadline: 'work' }));
+  // Lots of commits spread over 9–11 AM but the single busiest hour is noon: before the fix
+  // this said "Early Bird" with a 12 PM peak. Now it's a Daytime Coder peaking in daytime.
+  const c = analyzeCommitClock([{ nameWithOwner: 'a/b', commits: [...at(9, 6), ...at(10, 6), ...at(11, 6), ...at(12, 8), ...at(7, 3)] }]);
+  assert.equal(c.persona, 'Daytime Coder');
+  assert.equal(c.dominantTimeOfDay.id, 'day');
+  assert.ok(c.peakHour.hour >= 9 && c.peakHour.hour <= 16, 'highlighted hour sits inside the persona\'s part of the day');
+  // 10 AM is daytime, not "Early Bird".
+  assert.equal(analyzeCommitClock([{ nameWithOwner: 'a/b', commits: at(10, 5) }]).persona, 'Daytime Coder');
+  assert.equal(analyzeCommitClock([{ nameWithOwner: 'a/b', commits: at(6, 5) }]).persona, 'Early Bird');
+});
+
+test('commit clock: github.com web commits (stamped in UTC) are skipped unless a time zone is given', () => {
+  const local = Array.from({ length: 4 }, () => ({ authoredDate: '2025-03-03T19:00:00+05:30', messageHeadline: 'work' }));
+  const web = Array.from({ length: 10 }, () => ({ authoredDate: '2025-03-03T06:00:00+00:00', messageHeadline: 'Merge pull request', committedViaWeb: true }));
+  const noTz = analyzeCommitClock([{ nameWithOwner: 'a/b', commits: [...local, ...web] }]);
+  assert.equal(noTz.commitsAnalyzed, 4);
+  assert.equal(noTz.persona, 'Evening Hacker');
+  // With the viewer's time zone, the UTC web commits land at their true local time (11:30 AM IST).
+  const ist = analyzeCommitClock([{ nameWithOwner: 'a/b', commits: [...local, ...web] }], { timeZone: 'Asia/Kolkata' });
+  assert.equal(ist.commitsAnalyzed, 14);
+  assert.equal(ist.peakHour.hour, 11);
 });

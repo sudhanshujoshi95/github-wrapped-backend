@@ -183,7 +183,7 @@ function buildCommitSampleQuery(repoCount, perRepo) {
           target {
             ... on Commit {
               history(first: ${perRepo}, author: { id: $authorId }, since: $since, until: $until) {
-                nodes { authoredDate messageHeadline }
+                nodes { authoredDate messageHeadline committedViaWeb }
               }
             }
           }
