@@ -35,6 +35,14 @@ function loadConfig(env = process.env) {
       windowMs: 60_000,
       max: toInt(env.RATE_LIMIT_PER_MINUTE, 30),
     },
+    // Usage stats (optional). Upstash Redis via the Vercel Marketplace sets KV_REST_API_*;
+    // a direct Upstash database uses UPSTASH_REDIS_REST_*.
+    analytics: {
+      url: env.KV_REST_API_URL || env.UPSTASH_REDIS_REST_URL || null,
+      token: env.KV_REST_API_TOKEN || env.UPSTASH_REDIS_REST_TOKEN || null,
+      salt: env.ANALYTICS_SALT || '',
+      adminToken: env.STATS_ADMIN_TOKEN || null,
+    },
     trustProxy: Boolean(env.VERCEL) || env.TRUST_PROXY === 'true',
     secureCookies: env.NODE_ENV === 'production' || Boolean(env.VERCEL),
   };

@@ -114,6 +114,24 @@ Both kinds: list every frontend URL allowed to receive the token in `OAUTH_SUCCE
 for example `https://wrapped.example/,http://localhost:5173/`. The frontend passes `?redirect=` to pick one. Set
 `CORS_ORIGINS` to the same origins.
 
+## Usage stats
+
+The frontend reports two events to `POST /api/v1/events`: a Wrapped being viewed, and a card being shared. Views are
+counted there rather than in the API, because the CDN serves many views without reaching the API. Counts live in
+Redis (Upstash, through its REST API):
+
+- views: total, per year, per day, and signed-in views
+- **unique developers**, and unique signed-in users
+- shares: total, unique sharers, share rate, and breakdowns by channel, theme, format and day
+
+GitHub usernames are **never stored**. Uniques use a salted SHA-256 of the lower-cased login (`ANALYTICS_SALT`).
+
+- `GET /api/v1/stats`: public headline numbers `{ wrapped, developers, shares }`, cached for 5 minutes.
+- `GET /api/v1/admin/stats` with `Authorization: Bearer $STATS_ADMIN_TOKEN`: the full report.
+
+To set it up, add **Upstash for Redis** from the Vercel Marketplace to the backend project (the free tier is plenty),
+then set `ANALYTICS_SALT` and `STATS_ADMIN_TOKEN`. Without Redis the events are accepted and ignored.
+
 ## How it works
 
 ```

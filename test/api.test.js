@@ -479,3 +479,87 @@ test('signed in: private org repos hidden by the contribution graph are read dir
   await fetch(`${s.base}/api/v1/wrapped/octocat?year=2025`);
   assert.ok(!ops.includes('RepoHistory'));
 });
+
+/** In-memory stand-in for Upstash's REST pipeline endpoint. */
+function fakeRedis() {
+  const strings = new Map();
+  const sets = new Map();
+  const hashes = new Map();
+  const run = ([cmd, key, ...args]) => {
+    switch (cmd) {
+      case 'INCR': strings.set(key, (Number(strings.get(key)) || 0) + 1); return strings.get(key);
+      case 'GET': return strings.has(key) ? String(strings.get(key)) : null;
+      case 'SADD': { const s = sets.get(key) ?? new Set(); const had = s.has(args[0]); s.add(args[0]); sets.set(key, s); return had ? 0 : 1; }
+      case 'SCARD': return sets.get(key)?.size ?? 0;
+      case 'HINCRBY': { const h = hashes.get(key) ?? new Map(); h.set(args[0], (h.get(args[0]) ?? 0) + Number(args[1])); hashes.set(key, h); return h.get(args[0]); }
+      case 'HGETALL': return [...(hashes.get(key) ?? new Map())].flatMap(([k, v]) => [k, String(v)]);
+      default: throw new Error(`unsupported ${cmd}`);
+    }
+  };
+  const fetchImpl = async (url, init) => {
+    assert.equal(init.headers.Authorization, 'Bearer redis-token');
+    return json(JSON.parse(init.body).map((c) => ({ result: run(c) })));
+  };
+  return { fetchImpl, sets };
+}
+
+async function startWithAnalytics(t, { adminToken = 'stats-secret' } = {}) {
+  const { createAnalytics } = require('../src/lib/analytics');
+  const redis = fakeRedis();
+  const config = loadConfig({ GITHUB_ACCESS_TOKEN: 'x', RATE_LIMIT_PER_MINUTE: '1000', STATS_ADMIN_TOKEN: adminToken ?? '' });
+  const github = fakeGitHub();
+  const service = createWrappedService({
+    client: createGitHubClient({ fetchImpl: github.fetchImpl, logger: silent }), serverToken: 'x', cache: createCache(), logger: silent,
+    pageFetch: async () => new Response('', { status: 503 }),
+  });
+  const analytics = createAnalytics({ url: 'https://redis.example', token: 'redis-token', salt: 's', fetchImpl: redis.fetchImpl, logger: silent });
+  const app = createApp({ config, service, logger: silent, analytics });
+  const server = app.listen(0);
+  await new Promise((r) => server.once('listening', r));
+  t.after(() => new Promise((r) => server.close(r)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = (body) => fetch(`${base}/api/v1/events`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return { base, post, redis };
+}
+
+test('analytics: views and shares are counted, unique people by hashed login only', async (t) => {
+  const { base, post, redis } = await startWithAnalytics(t);
+  assert.equal((await post({ type: 'wrapped', login: 'Octocat', year: 2025, mode: 'public' })).status, 204);
+  await post({ type: 'wrapped', login: 'octocat', year: 2025, mode: 'authenticated' }); // same person, different case
+  await post({ type: 'wrapped', login: 'torvalds', year: 2025, mode: 'public' });
+  await post({ type: 'share', login: 'octocat', channel: 'system', theme: 'midnight', format: 'story' });
+  await post({ type: 'share', login: 'octocat', channel: 'download', theme: 'receipt', format: 'post' });
+
+  const pub = await (await fetch(`${base}/api/v1/stats`)).json();
+  assert.deepEqual(pub, { available: true, wrapped: 3, developers: 2, shares: 2 });
+
+  const stored = [...redis.sets.get('gw:profiles')];
+  assert.equal(stored.length, 2);
+  assert.ok(stored.every((v) => /^[0-9a-f]{32}$/.test(v)), 'only hashes are stored');
+  assert.ok(!stored.some((v) => /octocat|torvalds/i.test(v)));
+
+  const report = await (await fetch(`${base}/api/v1/admin/stats`, { headers: { Authorization: 'Bearer stats-secret' } })).json();
+  assert.equal(report.wrapped.uniqueSignedInUsers, 1);
+  assert.equal(report.shares.uniqueSharers, 1);
+  assert.equal(report.shares.shareRate, 50);
+  assert.deepEqual(report.shares.byChannel, { system: 1, download: 1 });
+  assert.equal(report.wrapped.byYear[2025].developers, 2);
+});
+
+test('analytics: bad events are rejected and the admin report is protected', async (t) => {
+  const { base, post } = await startWithAnalytics(t);
+  assert.equal((await post({ type: 'wrapped', login: 'bad name!', year: 2025, mode: 'public' })).status, 400);
+  assert.equal((await post({ type: 'share', login: 'octocat', channel: 'carrier-pigeon', theme: 'receipt', format: 'story' })).status, 400);
+  assert.equal((await post({ type: 'wrapped', login: 'octocat', year: 1999, mode: 'public' })).status, 400);
+  assert.equal((await fetch(`${base}/api/v1/admin/stats`)).status, 401);
+  assert.equal((await fetch(`${base}/api/v1/admin/stats`, { headers: { Authorization: 'Bearer nope' } })).status, 401);
+});
+
+test('analytics: without a database everything still works and stats say unavailable', async (t) => {
+  const s = await startServer(); // no Redis configured
+  t.after(s.close);
+  const res = await fetch(`${s.base}/api/v1/events`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'wrapped', login: 'octocat', year: 2025, mode: 'public' }) });
+  assert.equal(res.status, 204);
+  assert.deepEqual(await (await fetch(`${s.base}/api/v1/stats`)).json(), { available: false });
+  assert.equal((await fetch(`${s.base}/api/v1/admin/stats`)).status, 404);
+});

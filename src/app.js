@@ -6,9 +6,11 @@ const { rateLimit } = require('./lib/rateLimit');
 const { HttpError } = require('./lib/errors');
 const { wrappedRouter, legacyRouter } = require('./routes/wrapped');
 const { authRouter } = require('./routes/auth');
+const { statsRouter } = require('./routes/stats');
+const { createAnalytics } = require('./lib/analytics');
 const { SECTIONS } = require('./stats');
 
-function createApp({ config, service, fetchImpl = globalThis.fetch, logger = console }) {
+function createApp({ config, service, fetchImpl = globalThis.fetch, logger = console, analytics = createAnalytics({ ...config.analytics, fetchImpl, logger }) }) {
   const app = express();
   app.disable('x-powered-by');
   if (config.trustProxy) app.set('trust proxy', true);
@@ -43,6 +45,8 @@ function createApp({ config, service, fetchImpl = globalThis.fetch, logger = con
         'GET /auth/github': config.oauth ? 'Start GitHub sign-in' : 'GitHub sign-in (not configured)',
         'POST /auth/github/revoke': 'Sign out (revoke token)',
         'GET /github-wrapped/:username': 'Legacy response shape (Flutter app)',
+        'POST /api/v1/events': 'Report a view or a share (used by the frontend)',
+        'GET /api/v1/stats': 'Public usage numbers',
         'GET /health': 'Health check',
       },
     });
@@ -55,6 +59,7 @@ function createApp({ config, service, fetchImpl = globalThis.fetch, logger = con
   app.use('/auth', limiter);
 
   app.use('/api/v1', wrappedRouter(service));
+  app.use('/api/v1', statsRouter({ analytics, adminToken: config.analytics?.adminToken }));
   app.use('/auth', authRouter(config, { fetchImpl, logger }));
   app.use(legacyRouter(service));
 
